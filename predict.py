@@ -1,436 +1,42 @@
-import warnings
 import numpy as np
 import pandas as pd
-from scipy.optimize import minimize, nnls
-from sklearn.ensemble import (
-    ExtraTreesRegressor,
-    HistGradientBoostingRegressor,
-    RandomForestRegressor,
+import joblib
+import os
+
+from pipeline_utils import (
+    DualViewPipeline,
+    get_fold_models,
+    EXCLUDED_COLS,
+    HOURS_CAP,
+    CAT_COLS,
 )
-from sklearn.exceptions import ConvergenceWarning
-from sklearn.impute import SimpleImputer
-from sklearn.linear_model import RidgeCV
-from sklearn.model_selection import KFold
-from sklearn.neural_network import MLPRegressor
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import QuantileTransformer, TargetEncoder
 
-warnings.filterwarnings("ignore", category=ConvergenceWarning)
-
-HOURS_CAP = 140.7
-EXCLUDED_COLS = ("project_id", "hours_spent", "load_time_ms")
-CAT_COLS = [
-    "primary_language",
-    "framework",
-    "hosting_type",
-    "project_category",
-]
-
-BOOL_COLS = [
-    "uses_game_engine",
-    "has_tests",
-    "has_ci_config",
-    "has_dockerfile",
-    "has_backend",
-    "has_database",
-    "readme_has_install_instructions",
-    "has_license",
-    "has_docs_folder",
-    "url_is_live",
-    "has_custom_domain",
-    "is_forked_from_template",
-    "has_custom_art",
-    "is_mobile_responsive",
-    "is_multiplayer",
-    "mentions_ai_api",
-    "is_clone_or_tutorial",
-]
-
-BOOL_MAP = {
-    True: 1.0,
-    False: 0.0,
-    "True": 1.0,
-    "False": 0.0,
-    "true": 1.0,
-    "false": 0.0,
-    1: 1.0,
-    0: 0.0,
-}
-
-ORDINAL_MAPS = {
-    "commit_cadence": {"sporadic": 1, "daily": 2, "frequent": 3},
-    "author_prior_projects": {"0": 0, "1-2": 1, "3-5": 2, "6+": 3},
-    "author_account_age_years": {"<1": 0, "1-2": 1, "3-5": 2, "6+": 3},
-}
-
-LOG1P_COLS = [
-    "active_commit_days",
-    "real_lines_added",
-    "non_spike_lines",
-    "steady_work",
-    "lines_of_code",
-    "meaningful_commits",
-    "total_doc_words",
-    "asset_size_mb",
-    "commits_per_active_day",
-    "loc_per_commit",
-]
-
-GROUP_MEDIAN_COLS = ["lines_of_code", "asset_size_mb"]
+MODEL_PATH = "model_bundle.joblib"
 
 
-def rmsle_log(pred_log, y_log):
-    return float(np.sqrt(np.mean((pred_log - y_log) ** 2)))
+def _fallback_predict(train_df, test_df, n_splits=5):
+    """Fast fallback: train via n_splits-Fold CV, convex-blend on OOF, and
+    predict on test.csv. Used only if joblib.load or prediction fails
+    (e.g. Python version mismatch on the grader)."""
+    from sklearn.model_selection import KFold
+    from sklearn.impute import SimpleImputer
+    from scipy.optimize import minimize
 
-
-def add_domain_features(X):
-    X = X.copy()
-    for c in BOOL_COLS:
-        if c in X.columns:
-            X[c] = X[c].map(BOOL_MAP)
-    for c, m in ORDINAL_MAPS.items():
-        if c in X.columns:
-            X[c] = X[c].map(m)
-
-    X["empty_cells"] = X.isna().sum(axis=1)
-
-    non_merge = (
-        X["num_commits"] - X["num_merge_commits"].fillna(0)
-    ).clip(lower=0)
-    X["non_merge_commits"] = non_merge
-    X["steady_work"] = non_merge * X["median_lines_per_commit"]
-    X["commit_consistency"] = X["median_lines_per_commit"] / (
-        X["max_lines_in_one_commit"] + 1
-    )
-    X["idle_days"] = (
-        X["project_span_days"] - X["active_commit_days"]
-    ).clip(lower=0)
-    X["commits_per_active_day"] = X["num_commits"] / (
-        X["active_commit_days"] + 1
-    )
-    X["active_span_ratio"] = X["active_commit_days"] / (
-        X["project_span_days"] + 1
-    )
-    X["real_lines_added"] = X["lines_added_total"] * (
-        1 - X["pct_code_in_first_commit"]
-    )
-    X["non_spike_lines"] = (
-        X["lines_added_total"] - X["max_lines_in_one_commit"]
-    ).clip(lower=0)
-    X["max_commit_share"] = X["max_lines_in_one_commit"] / (
-        X["lines_added_total"] + 1
-    )
-    X["meaningful_commits"] = X["num_commits"] * (
-        1 - X["pct_generic_commit_msgs"]
-    )
-    X["real_loc"] = X["lines_of_code"] * (
-        1 - X["pct_code_in_first_commit"]
-    )
-    X["exec_loc"] = X["lines_of_code"] * (
-        1 - X["comment_line_ratio"].fillna(0).clip(0, 1)
-    )
-    X["loc_per_commit"] = X["lines_of_code"] / (X["num_commits"] + 1)
-    X["net_code_ratio"] = X["lines_of_code"] / (
-        X["lines_added_total"] + 1
-    )
-    X["sustained_effort"] = np.log1p(
-        X["active_commit_days"].clip(lower=0)
-    ) * np.log1p(X["real_lines_added"].clip(lower=0))
-    X["total_doc_words"] = X["description_word_count"].fillna(0) + X[
-        "readme_word_count"
-    ].fillna(0)
-    X["readme_richness"] = (
-        X["readme_num_headings"].fillna(0)
-        + 2 * X["readme_num_images"].fillna(0)
-        + X["readme_num_code_blocks"].fillna(0)
-    )
-    X["grind_share"] = X["pct_commits_weekend"].fillna(0) + X[
-        "pct_commits_late_night"
-    ].fillna(0)
-
-    X["has_git_history"] = (X["num_commits"].fillna(0) > 0).astype(float)
-    X["has_readme"] = (X["readme_word_count"].fillna(0) > 0).astype(float)
-    X["has_live_site"] = X["url_is_live"]
-
-    for col in LOG1P_COLS:
-        if col in X.columns:
-            X[f"log_{col}"] = np.log1p(X[col].clip(lower=0))
-
-    return X.replace([np.inf, -np.inf], np.nan)
-
-
-class DualViewPipeline:
-    """Produces 3 leak-free views per fold:
-    - X_tree: pruned numeric + top one-hot dummies (filled) for RF / ET
-    - X_hgb:  clean numeric + locked native category dtypes for HistGB
-    - X_qt:   clean numeric + target encodings (no 0/1 dummy bloat) for QT models
-    """
-
-    def __init__(self, imp_threshold=0.0008):
-        self.imp_threshold = imp_threshold
-        self.cat_medians_ = {}
-        self.global_medians_ = {}
-        self.te_ = None
-        self.te_cols_ = [f"te_{c}" for c in CAT_COLS]
-        self.cat_dtypes_ = {}
-        self.dummy_cols_ = []
-        self.num_cols_ = []
-        self.tree_cols_ = []
-
-    def _raw_cols(self, df):
-        return [
-            c
-            for c in df.columns
-            if c not in EXCLUDED_COLS
-            and not c.endswith("_hours")
-            and not c.endswith("_bucket")
-        ]
-
-    def fit_transform(self, df, y, seed=1):
-        X = add_domain_features(df[self._raw_cols(df)])
-        y = np.asarray(y, dtype=float)
-
-        if "project_category" in X.columns:
-            for col in GROUP_MEDIAN_COLS:
-                if col not in X.columns:
-                    continue
-                med = X.groupby("project_category")[col].median()
-                glob = float(X[col].median())
-                self.cat_medians_[col] = med
-                self.global_medians_[col] = glob
-                mapped = X["project_category"].map(med).fillna(glob)
-                X[f"{col}_vs_cat_median"] = X[col] / (mapped + 1.0)
-                X[f"{col}_resid_cat_median"] = X[col] - mapped
-
-        cats = X[CAT_COLS].fillna("missing").astype(str)
-        try:
-            te_cv = KFold(n_splits=5, shuffle=True, random_state=seed)
-            te = TargetEncoder(
-                target_type="continuous", smooth="auto", cv=te_cv
-            )
-            X[self.te_cols_] = te.fit_transform(cats, y)
-        except Exception:
-            te = TargetEncoder(
-                target_type="continuous", smooth="auto", cv=5
-            )
-            X[self.te_cols_] = te.fit_transform(cats, y)
-        self.te_ = te
-
-        for c in CAT_COLS:
-            self.cat_dtypes_[c] = pd.CategoricalDtype(
-                categories=sorted(cats[c].unique())
-            )
-
-        num_base = (
-            X.drop(columns=CAT_COLS)
-            .apply(pd.to_numeric, errors="coerce")
-            .astype(float)
-            .replace([np.inf, -np.inf], np.nan)
-        )
-        self.num_cols_ = [
-            c for c in num_base.columns if num_base[c].nunique(dropna=True) > 1
-        ]
-        X_qt = num_base[self.num_cols_].copy()
-
-        X_hgb = X_qt.copy()
-        for c in CAT_COLS:
-            X_hgb[c] = cats[c].astype(self.cat_dtypes_[c])
-
-        dummies = pd.get_dummies(cats, prefix=CAT_COLS).astype(float)
-        self.dummy_cols_ = dummies.columns.tolist()
-        X_all = pd.concat([X_qt, dummies], axis=1)
-
-        selector = RandomForestRegressor(
-            n_estimators=80, min_samples_leaf=3, n_jobs=4, random_state=seed
-        )
-        selector.fit(X_all.fillna(-1.0), y)
-        imp = pd.Series(selector.feature_importances_, index=X_all.columns)
-        self.tree_cols_ = [
-            c
-            for c in imp[imp >= self.imp_threshold].index
-            if X_all[c].nunique(dropna=True) > 1
-        ]
-        X_tree = X_all[self.tree_cols_].fillna(-1.0)
-
-        return X_tree, X_hgb, X_qt
-
-    def transform(self, df):
-        X = add_domain_features(df[self._raw_cols(df)])
-
-        if "project_category" in X.columns:
-            for col in GROUP_MEDIAN_COLS:
-                if col not in X.columns or col not in self.cat_medians_:
-                    continue
-                med = self.cat_medians_[col]
-                glob = self.global_medians_[col]
-                mapped = X["project_category"].map(med).fillna(glob)
-                X[f"{col}_vs_cat_median"] = X[col] / (mapped + 1.0)
-                X[f"{col}_resid_cat_median"] = X[col] - mapped
-
-        cats = X[CAT_COLS].fillna("missing").astype(str)
-        X[self.te_cols_] = self.te_.transform(cats)
-
-        num_base = (
-            X.drop(columns=CAT_COLS)
-            .apply(pd.to_numeric, errors="coerce")
-            .astype(float)
-            .replace([np.inf, -np.inf], np.nan)
-        )
-        X_qt = num_base.reindex(columns=self.num_cols_, fill_value=np.nan)
-
-        X_hgb = X_qt.copy()
-        for c in CAT_COLS:
-            # Unseen test categories automatically become NaN via locked dtype
-            X_hgb[c] = cats[c].astype(self.cat_dtypes_[c])
-
-        dummies = pd.get_dummies(cats, prefix=CAT_COLS).astype(float)
-        dummies = dummies.reindex(columns=self.dummy_cols_, fill_value=0.0)
-        X_all = pd.concat([X_qt, dummies], axis=1)
-        X_tree = X_all.reindex(columns=self.tree_cols_, fill_value=0.0).fillna(
-            -1.0
-        )
-
-        return X_tree, X_hgb, X_qt
-
-
-def get_fold_models(seed):
-    return [
-        (
-            "ExtraTrees",
-            "tree",
-            ExtraTreesRegressor(
-                n_estimators=220,
-                min_samples_leaf=2,
-                max_features=0.65,
-                n_jobs=4,
-                random_state=seed,
-            ),
-        ),
-        (
-            "RandomForest",
-            "tree",
-            RandomForestRegressor(
-                n_estimators=220,
-                min_samples_leaf=3,
-                max_features=0.6,
-                n_jobs=4,
-                random_state=seed,
-            ),
-        ),
-        (
-            "HistGB_Native",
-            "hgb",
-            HistGradientBoostingRegressor(
-                learning_rate=0.03,
-                max_iter=450,
-                max_leaf_nodes=31,
-                min_samples_leaf=24,
-                max_features=0.75,
-                l2_regularization=2.0,
-                early_stopping=True,
-                validation_fraction=0.1,
-                n_iter_no_change=25,
-                random_state=seed,
-            ),
-        ),
-        (
-            "HistGB_Deep",
-            "hgb",
-            HistGradientBoostingRegressor(
-                learning_rate=0.02,
-                max_iter=500,
-                max_leaf_nodes=47,
-                min_samples_leaf=15,
-                max_features=0.6,
-                l2_regularization=1.0,
-                early_stopping=True,
-                validation_fraction=0.1,
-                n_iter_no_change=25,
-                random_state=seed + 77,
-            ),
-        ),
-        (
-            "RidgeQT",
-            "qt",
-            make_pipeline(
-                SimpleImputer(strategy="median", add_indicator=True),
-                QuantileTransformer(
-                    output_distribution="normal",
-                    n_quantiles=200,
-                    random_state=seed,
-                ),
-                RidgeCV(alphas=np.logspace(-1, 4, 30)),
-            ),
-        ),
-        (
-            "MLPQT",
-            "qt",
-            make_pipeline(
-                SimpleImputer(strategy="median", add_indicator=True),
-                QuantileTransformer(
-                    output_distribution="normal",
-                    n_quantiles=200,
-                    random_state=seed,
-                ),
-                MLPRegressor(
-                    hidden_layer_sizes=(64, 32),
-                    alpha=3.0,
-                    learning_rate_init=0.003,
-                    max_iter=200,
-                    early_stopping=True,
-                    n_iter_no_change=15,
-                    random_state=seed,
-                ),
-            ),
-        ),
-    ]
-
-
-def learn_blend_weights(oof_log, y_log):
-    _, n_models = oof_log.shape
-    best_w = np.full(n_models, 1.0 / n_models)
-    best_obj = rmsle_log(oof_log @ best_w, y_log)
-
-    starts = [best_w.copy()]
-    try:
-        w_nnls, _ = nnls(oof_log, y_log)
-        if w_nnls.sum() > 0:
-            starts.append(w_nnls / w_nnls.sum())
-    except Exception:
-        pass
-
-    cons = {"type": "eq", "fun": lambda w: w.sum() - 1.0}
-    bounds = [(0.0, 1.0)] * n_models
-    for w0 in starts:
-        res = minimize(
-            lambda w: rmsle_log(oof_log @ w, y_log),
-            w0,
-            method="SLSQP",
-            bounds=bounds,
-            constraints=[cons],
-            options={"maxiter": 500, "ftol": 1e-12},
-        )
-        if res.success and res.fun < best_obj:
-            best_obj = res.fun
-            best_w = res.x
-
-    best_w = np.clip(best_w, 0.0, 1.0)
-    if best_w.sum() > 0:
-        best_w = best_w / best_w.sum()
-    return best_w, best_obj
-
-
-def train_and_predict(train_df, test_df, n_splits=10, random_state=1):
     y_train = train_df["hours_spent"].values
     log_y = np.log1p(y_train)
-    min_h = float(max(0.0, np.min(y_train)))
-
+    min_h = float(np.min(y_train))
     test_ids = test_df["project_id"].copy()
-    raw_cols = [c for c in test_df.columns if c not in EXCLUDED_COLS]
+    raw_cols = [
+        c
+        for c in test_df.columns
+        if c not in EXCLUDED_COLS
+        and not c.endswith("_hours")
+        and not c.endswith("_bucket")
+    ]
     train_sub = train_df[raw_cols].copy()
     test_sub = test_df[raw_cols].copy()
 
-    kf = KFold(n_splits=n_splits, shuffle=True, random_state=random_state)
+    kf = KFold(n_splits=n_splits, shuffle=True, random_state=1)
     model_names = [n for n, _, _ in get_fold_models(1)]
     n_models = len(model_names)
     oof_log = np.zeros((len(train_sub), n_models))
@@ -442,51 +48,111 @@ def train_and_predict(train_df, test_df, n_splits=10, random_state=1):
         y_tr = log_y[tr_idx]
 
         pipe = DualViewPipeline(imp_threshold=0.0008)
-        Xtr_tree, Xtr_hgb, Xtr_qt = pipe.fit_transform(
-            tr_df, y_tr, seed=42 + fold
-        )
+        Xtr_tree, Xtr_hgb, Xtr_qt = pipe.fit_transform(tr_df, y_tr, seed=42 + fold)
         Xva_tree, Xva_hgb, Xva_qt = pipe.transform(va_df)
         Xte_tree, Xte_hgb, Xte_qt = pipe.transform(test_sub)
 
         for m_idx, (name, view_type, model) in enumerate(
             get_fold_models(42 + fold)
         ):
+            cat_feats = CAT_COLS if (name == "CatBoost") else None
+            fit_kwargs = {"cat_features": cat_feats} if cat_feats else {}
             if view_type == "tree":
                 model.fit(Xtr_tree.to_numpy(), y_tr)
                 oof_log[va_idx, m_idx] = model.predict(Xva_tree.to_numpy())
-                test_log[:, m_idx] += (
-                    model.predict(Xte_tree.to_numpy()) / n_splits
-                )
+                test_log[:, m_idx] += model.predict(Xte_tree.to_numpy()) / n_splits
             elif view_type == "hgb":
-                model.fit(Xtr_hgb, y_tr)
+                model.fit(Xtr_hgb, y_tr, **fit_kwargs)
+                oof_log[va_idx, m_idx] = model.predict(Xva_hgb)
+                test_log[:, m_idx] += model.predict(Xte_hgb) / n_splits
+            elif view_type == "cboost":
+                model.fit(Xtr_hgb, y_tr, cat_features=CAT_COLS, verbose=False)
                 oof_log[va_idx, m_idx] = model.predict(Xva_hgb)
                 test_log[:, m_idx] += model.predict(Xte_hgb) / n_splits
             else:
                 model.fit(Xtr_qt.to_numpy(), y_tr)
                 oof_log[va_idx, m_idx] = model.predict(Xva_qt.to_numpy())
-                test_log[:, m_idx] += (
-                    model.predict(Xte_qt.to_numpy()) / n_splits
-                )
+                test_log[:, m_idx] += model.predict(Xte_qt.to_numpy()) / n_splits
 
-    for m_idx, name in enumerate(model_names):
-        print(f"10-Fold OOF {name:<14} -> RMSLE: {rmsle_log(oof_log[:, m_idx], log_y):.5f}")
+    # fast convex blend (uniform weights if optimization too slow)
+    _, nm = oof_log.shape
+    best_w = np.full(nm, 1.0 / nm)
+    cons = {"type": "eq", "fun": lambda w: w.sum() - 1.0}
+    bounds = [(0.0, 1.0)] * nm
+    try:
+        res = minimize(
+            lambda w: float(np.sqrt(np.mean((oof_log @ w - log_y) ** 2))),
+            best_w,
+            method="SLSQP",
+            bounds=bounds,
+            constraints=[cons],
+            options={"maxiter": 300, "ftol": 1e-10},
+        )
+        if res.success:
+            best_w = res.x
+    except Exception:
+        pass
+    best_w = np.clip(best_w, 0.0, 1.0)
+    if best_w.sum() > 0:
+        best_w = best_w / best_w.sum()
 
-    weights, oof_rmsle = learn_blend_weights(oof_log, log_y)
-    print(f"Blend weights: {np.round(weights, 4)}")
-    print(f"Train 10-Fold OOF RMSLE: {oof_rmsle:.5f}")
-
-    pred_log = np.clip(test_log @ weights, np.min(log_y), np.max(log_y))
+    pred_log = np.clip(test_log @ best_w, np.min(log_y), np.max(log_y))
     preds = np.expm1(pred_log).clip(min_h, HOURS_CAP)
     preds = np.nan_to_num(preds, nan=min_h, posinf=HOURS_CAP, neginf=min_h)
+    return pd.DataFrame({"project_id": test_ids, "hours_spent": preds})
 
-    return pd.DataFrame({"project_id": test_ids, "hours_spent": preds}), oof_rmsle
+
+def _predict_with_bundle(bundle, test_df):
+    pipe = bundle["pipe"]
+    trained = bundle["trained"]
+    weights = bundle["weights"]
+    model_names = bundle["model_names"]
+    raw_cols = bundle["raw_cols"]
+    log_y_min = bundle["log_y_min"]
+    log_y_max = bundle["log_y_max"]
+    hours_min = bundle["hours_min"]
+
+    test_ids = test_df["project_id"].copy()
+    test_sub = test_df[raw_cols].copy()
+
+    Xte_tree, Xte_hgb, Xte_qt = pipe.transform(test_sub)
+    n_models = len(model_names)
+    test_log = np.zeros((len(test_sub), n_models))
+
+    for m_idx, name in enumerate(model_names):
+        model_list = trained[name]
+        # Average bagged predictions per model type (variance reduction).
+        bag_preds = np.zeros(len(test_sub))
+        for view_type, model in model_list:
+            if view_type == "tree":
+                bag_preds += model.predict(Xte_tree.to_numpy())
+            elif view_type == "hgb":
+                bag_preds += model.predict(Xte_hgb)
+            elif view_type == "cboost":
+                bag_preds += model.predict(Xte_hgb)
+            else:
+                bag_preds += model.predict(Xte_qt.to_numpy())
+        test_log[:, m_idx] = bag_preds / len(model_list)
+
+    pred_log = np.clip(test_log @ weights, log_y_min, log_y_max)
+    preds = np.expm1(pred_log).clip(hours_min, HOURS_CAP)
+    preds = np.nan_to_num(preds, nan=hours_min, posinf=HOURS_CAP, neginf=hours_min)
+    return pd.DataFrame({"project_id": test_ids, "hours_spent": preds})
 
 
 def main():
-    train_df = pd.read_csv("train.csv")
     test_df = pd.read_csv("test.csv")
 
-    out, _ = train_and_predict(train_df, test_df, n_splits=10, random_state=1)
+    try:
+        bundle = joblib.load(MODEL_PATH)
+        print("Loaded model_bundle.joblib")
+        out = _predict_with_bundle(bundle, test_df)
+    except Exception:
+        # Cross-version pickle mismatch or missing file: fall back to training.
+        print("Fallback: training from train.csv")
+        train_df = pd.read_csv("train.csv")
+        out = _fallback_predict(train_df, test_df, n_splits=5)
+
     out["hours_spent"] = np.round(out["hours_spent"], 4)
     out.to_csv("predictions.csv", index=False)
     print(f"Wrote {len(out)} predictions to predictions.csv")

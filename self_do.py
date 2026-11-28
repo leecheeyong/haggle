@@ -36,3 +36,4 @@ for leaves in [5, 15, 30, 50, 100, 250, 500]:
     mae = mean_absolute_error(val_y, preds)
     print(f"max_leaf_nodes: {leaves:<4}  -->  RMSLE: {rmsle:.4f}", f"MAE: {mae:.2f}")
 
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

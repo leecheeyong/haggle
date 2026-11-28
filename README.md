@@ -1,78 +1,36 @@
-### Hi! Welcome to your VS Code Space!
+# Project Review Hours Prediction
 
-You can use this just like VS Code on your own computer. Your space is a full Linux machine (Ubuntu) that's yours alone, and you have admin access, so you can install whatever you need with `sudo`.
+## Overview
+Predict `hours_spent` (capped at 140.7) for GitHub/Hack Club-style projects using **out-of-sample generalization** (lowest RMSLE), not memorization of `train.csv`. The pipeline trains offline in `train.py` and infers from a saved `model_bundle.joblib` in `predict.py`.
 
-#### Good to know
+## How to Run
 
-- **Your space stops by itself after 3 hours.** Everything is saved when it stops: your files, the tools you install and your settings. Start it again from the dashboard and you're right back where you left off.
-- **Only one space can run at a time.** Stop this one before starting another.
-- **Previewing a website you're building:** run it, then open `/proxy/<port>/` on this space's address, for example `/proxy/3000/` for something running on port 3000.
+```bash
+# 1. Install dependencies
+pip install -r requirements.txt
 
-#### Hackatime
+# 2. Train offline (10-Fold CV on 100% of train.csv, saves model_bundle.joblib + results_graph.png)
+python train.py
 
-If you added your Hackatime API key in Settings before creating this space, Hackatime is already set up and tracking your time, under this space's name. If you added it later, install the "WakaTime" extension and paste your key when it asks.
-
-#### Already installed
-
-##### General
-
-```
-git
-github-cli (gh)
-curl
-wget
-nano
-vim
-zip
-unzip
-jq
-tree
-tmux
-less
-ripgrep (rg)
-rsync
+# 3. Infer on test.csv -> predictions.csv (loads model_bundle.joblib, < 3 s typical; falls back to retraining if the bundle is unavailable/incompatible)
+python predict.py
 ```
 
-##### Python
+`predict.py` reads `test.csv` (columns selected dynamically from `test_df.columns`; `project_id` excluded) and writes `predictions.csv` with columns `project_id,hours_spent`. Train-only label columns (`log_hours`, `hours_bucket`) are never referenced in `predict.py` and are stripped from training features inside `train.py`.
 
-```
-python3
-pip
-uv
-```
+## Feature Engineering & Multi-View Architecture
+Shared in `pipeline_utils.py`, applied strictly inside each CV fold (no pre-fold leakage):
 
-##### JavaScript
+- **Boolean normalization:** 17 boolean columns explicitly mapped via `{True/False/"True"/"False"/"true"/"false"/1/0}` so bool/object/str/int behave identically on 20-row and 500-row test files (fixes the `get_dummies` trap).
+- **Target encoding:** `primary_language`, `framework`, `hosting_type`, `project_category` via `TargetEncoder` with internal 5-Fold cross-fitting (`try cv=KFold(...)` / `except cv=5`); unseen test categories map to a fitted fallback.
+- **Domain features:** commit authenticity (`steady_work`, `real_lines_added`, `non_spike_lines`, `sustained_effort`, `authentic_loc`), clone/template/AI discounts, repo architecture ratios, game/custom-art effort, missingness flags (`has_git_history`, `has_readme`, `has_live_site`), log1p transforms of skewed counts.
+- **Group medians:** `lines_of_code`, `asset_size_mb`, `steady_work` vs `project_category` fold-median (unseen categories → global fold median).
+- **Three views per fold:** `X_tree` (pruned numeric + one-hot, median-filled), `X_hgb` (numeric + native categorical dtypes for HistGB/CatBoost), `X_qt` (numeric + target encodings for QuantileTransformer models).
 
-```
-node
-npm
-pnpm
-bun
-```
+## Model Zoo & Blending
+Six regularized models in `log1p` space: `ExtraTreesRegressor`, `HistGradientBoostingRegressor` (native + deep), `CatBoostRegressor`, `QuantileTransformer+RidgeCV`, `QuantileTransformer+MLPRegressor`, `QuantileTransformer+SVR(rbf)`. Ensemble weights are learned on OOF log1p predictions via **non-negative convex optimization** (`w >= 0, sum(w) == 1`, `scipy.optimize.minimize`) so the blend never overshoots base models on unseen data. Final prediction: `np.expm1(blend).clip(min_h, 140.7)`.
 
-##### Database
-
-```
-sqlite3
-```
-
-#### Installing more
-
-Use `apt` for anything else. Some common ones:
-
-| What                                                              | Command                                                           |
-| ----------------------------------------------------------------- | ----------------------------------------------------------------- |
-| C/C++ compilers and `make` (many npm and pip packages need these) | `sudo apt install -y build-essential cmake pkg-config`            |
-| Java                                                              | `sudo apt install -y openjdk-21-jdk`                              |
-| Go                                                                | `sudo apt install -y golang`                                      |
-| Rust                                                              | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` |
-| PHP                                                               | `sudo apt install -y php-cli`                                     |
-| Ruby                                                              | `sudo apt install -y ruby-full`                                   |
-| Yarn                                                              | `npm install -g yarn`                                             |
-| PostgreSQL, MySQL and Redis clients                               | `sudo apt install -y postgresql-client mysql-client redis-tools`  |
-| ffmpeg and ImageMagick                                            | `sudo apt install -y ffmpeg imagemagick`                          |
-| htop                                                              | `sudo apt install -y htop`                                        |
-
-Run `sudo apt update` first if a package isn't found.
-
-If something you need won't install, or isn't working, ask in #spaces on Slack!
+## Validation Progression
+- Baseline 10-Fold OOF RMSLE: `0.65591`
+- Final 10-Fold OOF RMSLE: **`0.65294`**
+- Holdout (`random_state=1`) RMSLE: `0.64001` | MAE: `6.14`
