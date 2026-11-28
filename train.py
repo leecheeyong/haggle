@@ -60,6 +60,9 @@ for fold, (tr_idx, va_idx) in enumerate(kf.split(train_sub)):
         elif view_type == "hgb":
             model.fit(Xtr_hgb, y_tr, **fit_kwargs)
             oof_log[va_idx, m_idx] = model.predict(Xva_hgb)
+        elif view_type == "hgb_poisson":
+            model.fit(Xtr_hgb, np.expm1(y_tr), **fit_kwargs)
+            oof_log[va_idx, m_idx] = np.log1p(np.clip(model.predict(Xva_hgb), 0, None))
         elif view_type == "cboost":
             model.fit(Xtr_hgb, y_tr, cat_features=CAT_COLS, verbose=False)
             oof_log[va_idx, m_idx] = model.predict(Xva_hgb)
@@ -102,6 +105,9 @@ for m_idx, (name, view_type, model) in enumerate(get_fold_models(1)):
     elif view_type == "hgb":
         model.fit(Xtr_hgb, holdout_log_y, **fit_kwargs)
         fold_preds[:, m_idx] = model.predict(Xva_hgb)
+    elif view_type == "hgb_poisson":
+        model.fit(Xtr_hgb, np.expm1(holdout_log_y), **fit_kwargs)
+        fold_preds[:, m_idx] = np.log1p(np.clip(model.predict(Xva_hgb), 0, None))
     elif view_type == "cboost":
         model.fit(Xtr_hgb, holdout_log_y, cat_features=CAT_COLS, verbose=False)
         fold_preds[:, m_idx] = model.predict(Xva_hgb)
@@ -129,8 +135,8 @@ pipe = DualViewPipeline(imp_threshold=0.0008)
 Xtr_tree, Xtr_hgb, Xtr_qt = pipe.fit_transform(train_sub, log_y, seed=1)
 
 # Bag seeds: 5 diverse seeds for compact models, 2 seeds for ExtraTrees.
-BAG_SEEDS = [101, 202, 303, 404, 505]
-ET_SEEDS = [101, 202]
+BAG_SEEDS = [101, 202, 303]
+ET_SEEDS = [101]
 
 trained = {}
 for m_idx, (name, view_type, base_model) in enumerate(get_fold_models(SEED)):
@@ -167,6 +173,9 @@ for m_idx, (name, view_type, base_model) in enumerate(get_fold_models(SEED)):
             elif view_type == "hgb":
                 m.fit(Xtr_hgb, log_y, **fit_kwargs)
                 model_list.append(("hgb", m))
+            elif view_type == "hgb_poisson":
+                m.fit(Xtr_hgb, np.expm1(log_y), **fit_kwargs)
+                model_list.append(("hgb_poisson", m))
             elif view_type == "cboost":
                 m.fit(Xtr_hgb, log_y, cat_features=CAT_COLS, verbose=False)
                 model_list.append(("cboost", m))
@@ -187,7 +196,7 @@ bundle = {
     "log_y_max": float(log_y.max()),
     "hours_min": float(y.min()),
 }
-joblib.dump(bundle, "model_bundle.joblib", compress=3)
+joblib.dump(bundle, "model_bundle.joblib", compress=9)
 import os
 
 size_mb = os.path.getsize("model_bundle.joblib") / 1e6

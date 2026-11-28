@@ -86,7 +86,7 @@ LOG1P_COLS = [
     "loc_per_commit",
 ]
 
-GROUP_MEDIAN_COLS = ["lines_of_code", "asset_size_mb"]
+GROUP_MEDIAN_COLS = ["lines_of_code", "asset_size_mb", "num_source_files", "active_commit_days", "steady_work"]
 
 
 def rmsle_log(pred_log, y_log):
@@ -102,6 +102,17 @@ def add_domain_features(X):
         if c in X.columns:
             X[c] = X[c].map(m)
 
+    X["ship_polish"] = (
+        X.get("url_is_live", 0).fillna(0)
+        + X.get("has_custom_domain", 0).fillna(0)
+        + X.get("has_backend", 0).fillna(0)
+        + X.get("has_database", 0).fillna(0)
+        + X.get("has_dockerfile", 0).fillna(0)
+        + X.get("has_tests", 0).fillna(0)
+        + X.get("has_ci_config", 0).fillna(0)
+        + X.get("readme_has_install_instructions", 0).fillna(0)
+        + X.get("has_license", 0).fillna(0)
+    )
     X["empty_cells"] = X.isna().sum(axis=1)
 
     non_merge = (X["num_commits"] - X["num_merge_commits"].fillna(0)).clip(lower=0)
@@ -235,15 +246,37 @@ class DualViewPipeline:
                 X[f"{col}_vs_cat_median"] = X[col] / (mapped + 1.0)
                 X[f"{col}_resid_cat_median"] = X[col] - mapped
 
+        # Group medians by primary_language and hosting_type
+        for grp in ["primary_language", "hosting_type"]:
+            if grp not in X.columns:
+                continue
+            for col in GROUP_MEDIAN_COLS:
+                if col not in X.columns:
+                    continue
+                med = X.groupby(grp)[col].median()
+                glob = float(X[col].median())
+                self.cat_medians_[f"{col}__{grp}"] = med
+                self.global_medians_[f"{col}__{grp}"] = glob
+                mapped = X[grp].map(med).fillna(glob)
+                X[f"{col}_vs_{grp}_median"] = X[col] / (mapped + 1.0)
+
         cats = X[CAT_COLS].fillna("missing").astype(str)
+        cats["cat_x_lang"] = cats["project_category"] + "__" + cats["primary_language"]
+
         try:
             te_cv = KFold(n_splits=5, shuffle=True, random_state=seed)
             te = TargetEncoder(target_type="continuous", smooth="auto", cv=te_cv)
-            X[self.te_cols_] = te.fit_transform(cats, y)
+            X[self.te_cols_] = te.fit_transform(cats[CAT_COLS], y)
+            # interaction
+            te2 = TargetEncoder(target_type="continuous", smooth="auto", cv=te_cv)
+            X["te_cat_x_lang"] = te2.fit_transform(cats[["cat_x_lang"]], y).ravel() if False else te2.fit_transform(pd.DataFrame({"cat_x_lang": cats["cat_x_lang"]}), y).ravel()
         except Exception:
             te = TargetEncoder(target_type="continuous", smooth="auto", cv=5)
-            X[self.te_cols_] = te.fit_transform(cats, y)
+            X[self.te_cols_] = te.fit_transform(cats[CAT_COLS], y)
+            te2 = TargetEncoder(target_type="continuous", smooth="auto", cv=5)
+            X["te_cat_x_lang"] = te2.fit_transform(pd.DataFrame({"cat_x_lang": cats["cat_x_lang"]}), y).ravel()
         self.te_ = te
+        self.te2_ = te2
 
         for c in CAT_COLS:
             self.cat_dtypes_[c] = pd.CategoricalDtype(
@@ -265,7 +298,7 @@ class DualViewPipeline:
         for c in CAT_COLS:
             X_hgb[c] = cats[c].astype(self.cat_dtypes_[c])
 
-        dummies = pd.get_dummies(cats, prefix=CAT_COLS).astype(float)
+        dummies = pd.get_dummies(cats[CAT_COLS], prefix=CAT_COLS).astype(float)
         self.dummy_cols_ = dummies.columns.tolist()
         X_all = pd.concat([X_qt, dummies], axis=1)
 
@@ -296,14 +329,28 @@ class DualViewPipeline:
                 X[f"{col}_vs_cat_median"] = X[col] / (mapped + 1.0)
                 X[f"{col}_resid_cat_median"] = X[col] - mapped
 
+        for grp in ["primary_language", "hosting_type"]:
+            if grp not in X.columns:
+                continue
+            for col in GROUP_MEDIAN_COLS:
+                key = f"{col}__{grp}"
+                if col not in X.columns or key not in self.cat_medians_:
+                    continue
+                med = self.cat_medians_[key]
+                glob = self.global_medians_[key]
+                mapped = X[grp].map(med).fillna(glob)
+                X[f"{col}_vs_{grp}_median"] = X[col] / (mapped + 1.0)
+
         cats = X[CAT_COLS].fillna("missing").astype(str)
-        # Map unseen test categories to "missing" (a fitted category) so
-        # TargetEncoder and categorical dtypes handle them cleanly.
+        # Map unseen test categories to "missing"
         for c in CAT_COLS:
             valid = set(self.cat_dtypes_[c].categories)
             fallback = "missing" if "missing" in valid else sorted(valid)[0]
             cats[c] = np.where(cats[c].isin(valid), cats[c], fallback)
         X[self.te_cols_] = self.te_.transform(cats)
+        # interaction
+        cats["cat_x_lang"] = cats["project_category"] + "__" + cats["primary_language"]
+        X["te_cat_x_lang"] = self.te2_.transform(pd.DataFrame({"cat_x_lang": cats["cat_x_lang"]}))
 
         num_base = (
             X.drop(columns=CAT_COLS)
@@ -317,7 +364,7 @@ class DualViewPipeline:
         for c in CAT_COLS:
             X_hgb[c] = cats[c].astype(self.cat_dtypes_[c])
 
-        dummies = pd.get_dummies(cats, prefix=CAT_COLS).astype(float)
+        dummies = pd.get_dummies(cats[CAT_COLS], prefix=CAT_COLS).astype(float)
         dummies = dummies.reindex(columns=self.dummy_cols_, fill_value=0.0)
         X_all = pd.concat([X_qt, dummies], axis=1)
         X_tree = X_all.reindex(columns=self.tree_cols_, fill_value=0.0).fillna(-1.0)
@@ -339,22 +386,6 @@ def get_fold_models(seed):
             ),
         ),
         (
-            "HistGB_Native",
-            "hgb",
-            HistGradientBoostingRegressor(
-                learning_rate=0.03,
-                max_iter=500,
-                max_leaf_nodes=31,
-                min_samples_leaf=24,
-                max_features=0.75,
-                l2_regularization=2.0,
-                early_stopping=True,
-                validation_fraction=0.1,
-                n_iter_no_change=25,
-                random_state=seed,
-            ),
-        ),
-        (
             "HistGB_Deep",
             "hgb",
             HistGradientBoostingRegressor(
@@ -371,40 +402,6 @@ def get_fold_models(seed):
             ),
         ),
         (
-            "RidgeQT",
-            "qt",
-            make_pipeline(
-                SimpleImputer(strategy="median", add_indicator=True),
-                QuantileTransformer(
-                    output_distribution="normal",
-                    n_quantiles=100,
-                    random_state=seed,
-                ),
-                RidgeCV(alphas=np.logspace(-1, 4, 20)),
-            ),
-        ),
-        (
-            "MLPQT",
-            "qt",
-            make_pipeline(
-                SimpleImputer(strategy="median", add_indicator=True),
-                QuantileTransformer(
-                    output_distribution="normal",
-                    n_quantiles=100,
-                    random_state=seed,
-                ),
-                MLPRegressor(
-                    hidden_layer_sizes=(48, 24),
-                    alpha=3.0,
-                    learning_rate_init=0.003,
-                    max_iter=150,
-                    early_stopping=True,
-                    n_iter_no_change=15,
-                    random_state=seed,
-                ),
-            ),
-        ),
-        (
             "SVRQT",
             "qt",
             make_pipeline(
@@ -414,7 +411,7 @@ def get_fold_models(seed):
                     n_quantiles=100,
                     random_state=seed,
                 ),
-                SVR(kernel="rbf", C=1.5, epsilon=0.08),
+                SVR(kernel="rbf", C=3.0, epsilon=0.05),
             ),
         ),
     ]
@@ -435,6 +432,40 @@ def get_fold_models(seed):
                 ),
             ),
         )
+        models.append(
+            (
+                "CatBoost_Depth7",
+                "cboost",
+                CatBoostRegressor(
+                    iterations=1100,
+                    learning_rate=0.03,
+                    depth=7,
+                    l2_leaf_reg=6.0,
+                    random_seed=seed + 33,
+                    thread_count=2,
+                    verbose=0,
+                    allow_writing_files=False,
+                ),
+            ),
+        )
+    models.append(
+        (
+            "HistGB_Poisson",
+            "hgb_poisson",
+            HistGradientBoostingRegressor(
+                loss="poisson",
+                learning_rate=0.025,
+                max_iter=550,
+                max_leaf_nodes=31,
+                min_samples_leaf=20,
+                l2_regularization=3.0,
+                early_stopping=True,
+                validation_fraction=0.1,
+                n_iter_no_change=25,
+                random_state=seed + 111,
+            ),
+        ),
+    )
     return models
 
 

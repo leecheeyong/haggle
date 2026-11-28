@@ -63,6 +63,10 @@ def _fallback_predict(train_df, test_df, n_splits=5):
                 model.fit(Xtr_hgb, y_tr, **fit_kwargs)
                 oof_log[va_idx, m_idx] = model.predict(Xva_hgb)
                 test_log[:, m_idx] += model.predict(Xte_hgb) / n_splits
+            elif view_type == "hgb_poisson":
+                model.fit(Xtr_hgb, np.expm1(y_tr), **fit_kwargs)
+                oof_log[va_idx, m_idx] = np.log1p(np.clip(model.predict(Xva_hgb), 0, None))
+                test_log[:, m_idx] += np.log1p(np.clip(model.predict(Xte_hgb), 0, None)) / n_splits
             elif view_type == "cboost":
                 model.fit(Xtr_hgb, y_tr, cat_features=CAT_COLS, verbose=False)
                 oof_log[va_idx, m_idx] = model.predict(Xva_hgb)
@@ -129,6 +133,8 @@ def _predict_with_bundle(bundle, test_df):
                 bag_preds += mdl.predict(Xte_tree.to_numpy())
             elif view_type == "hgb":
                 bag_preds += mdl.predict(Xte_hgb)
+            elif view_type == "hgb_poisson":
+                bag_preds += np.log1p(np.clip(mdl.predict(Xte_hgb), 0, None))
             elif view_type == "cboost":
                 bag_preds += mdl.predict(Xte_hgb)
             else:
