@@ -7,8 +7,13 @@ from sklearn.ensemble import RandomForestRegressor
 train_df = pd.read_csv("train.csv")
 
 TEXT_COLS = [
-    "commit_cadence", "primary_language", "framework", "hosting_type",
-    "project_category", "author_prior_projects", "author_account_age_years",
+    "commit_cadence",
+    "primary_language",
+    "framework",
+    "hosting_type",
+    "project_category",
+    "author_prior_projects",
+    "author_account_age_years",
 ]
 
 
@@ -65,13 +70,17 @@ dt_preds = np.clip(dt.predict(val_X), min_h, 140.7)
 print(f"1. Decision Tree (raw target)      RMSLE: {rmsle(val_y, dt_preds):.4f}")
 
 # 2. Random Forest on raw hours
-rf_raw = RandomForestRegressor(n_estimators=300, min_samples_leaf=3, n_jobs=-1, random_state=42)
+rf_raw = RandomForestRegressor(
+    n_estimators=300, min_samples_leaf=3, n_jobs=-1, random_state=42
+)
 rf_raw.fit(train_X, train_y)
 rf_raw_preds = np.clip(rf_raw.predict(val_X), min_h, 140.7)
 print(f"2. Random Forest (raw target)      RMSLE: {rmsle(val_y, rf_raw_preds):.4f}")
 
 # 3. Random Forest trained on log1p(hours_spent) -> directly optimizes RMSLE!
-rf_log = RandomForestRegressor(n_estimators=300, min_samples_leaf=3, n_jobs=-1, random_state=42)
+rf_log = RandomForestRegressor(
+    n_estimators=300, min_samples_leaf=3, n_jobs=-1, random_state=42
+)
 rf_log.fit(train_X, np.log1p(train_y))
 rf_log_preds = np.clip(np.expm1(rf_log.predict(val_X)), min_h, 140.7)
 print(f"3. Random Forest (log1p target)    RMSLE: {rmsle(val_y, rf_log_preds):.4f}")

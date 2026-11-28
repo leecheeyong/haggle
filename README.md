@@ -15,6 +15,7 @@ If you added your Hackatime API key in Settings before creating this space, Hack
 #### Already installed
 
 ##### General
+
 ```
 git
 github-cli (gh)
@@ -33,6 +34,7 @@ rsync
 ```
 
 ##### Python
+
 ```
 python3
 pip
@@ -40,6 +42,7 @@ uv
 ```
 
 ##### JavaScript
+
 ```
 node
 npm
@@ -48,6 +51,7 @@ bun
 ```
 
 ##### Database
+
 ```
 sqlite3
 ```
@@ -56,18 +60,18 @@ sqlite3
 
 Use `apt` for anything else. Some common ones:
 
-| What | Command |
-|---|---|
-| C/C++ compilers and `make` (many npm and pip packages need these) | `sudo apt install -y build-essential cmake pkg-config` |
-| Java | `sudo apt install -y openjdk-21-jdk` |
-| Go | `sudo apt install -y golang` |
-| Rust | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` |
-| PHP | `sudo apt install -y php-cli` |
-| Ruby | `sudo apt install -y ruby-full` |
-| Yarn | `npm install -g yarn` |
-| PostgreSQL, MySQL and Redis clients | `sudo apt install -y postgresql-client mysql-client redis-tools` |
-| ffmpeg and ImageMagick | `sudo apt install -y ffmpeg imagemagick` |
-| htop | `sudo apt install -y htop` |
+| What                                                              | Command                                                           |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------- |
+| C/C++ compilers and `make` (many npm and pip packages need these) | `sudo apt install -y build-essential cmake pkg-config`            |
+| Java                                                              | `sudo apt install -y openjdk-21-jdk`                              |
+| Go                                                                | `sudo apt install -y golang`                                      |
+| Rust                                                              | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` |
+| PHP                                                               | `sudo apt install -y php-cli`                                     |
+| Ruby                                                              | `sudo apt install -y ruby-full`                                   |
+| Yarn                                                              | `npm install -g yarn`                                             |
+| PostgreSQL, MySQL and Redis clients                               | `sudo apt install -y postgresql-client mysql-client redis-tools`  |
+| ffmpeg and ImageMagick                                            | `sudo apt install -y ffmpeg imagemagick`                          |
+| htop                                                              | `sudo apt install -y htop`                                        |
 
 Run `sudo apt update` first if a package isn't found.
 

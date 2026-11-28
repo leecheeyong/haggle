@@ -1,36 +1,49 @@
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import RandomForestRegressor
-
-TEXT_COLS = [
-    "commit_cadence", "primary_language", "framework", "hosting_type",
-    "project_category", "author_prior_projects", "author_account_age_years",
-]
+from sklearn.ensemble import (
+    HistGradientBoostingRegressor,
+    RandomForestRegressor,
+)
 
 
-def prepare_features(df):
-    X = df.drop(
-        columns=["project_id", "hours_spent", "log_hours", "hours_bucket"],
-        errors="ignore",
-    ).copy()
+def build_features(df):
+    drop_cols = [
+        "project_id",
+        "hours_spent",
+        "log_hours",
+        "hours_bucket",
+        "load_time_ms",
+    ]
+    X = df.drop(columns=drop_cols, errors="ignore").copy()
 
-    # Count unmeasured cells before filling
-    X["empty_cell_count"] = X.isna().sum(axis=1)
+    # Count unmeasured cells before encoding
+    X["empty_cells"] = X.isna().sum(axis=1)
 
-    # Custom effort features
-    X["commits_per_day"] = X["num_commits"] / (X["active_commit_days"] + 1)
-    X["real_lines_added"] = X["lines_added_total"] * (1 - X["pct_code_in_first_commit"])
+    # Custom effort & anti-spam features
+    X["commits_per_active_day"] = X["num_commits"] / (
+        X["active_commit_days"] + 1
+    )
+    X["active_span_ratio"] = X["active_commit_days"] / (
+        X["project_span_days"] + 1
+    )
+    X["real_lines_added"] = X["lines_added_total"] * (
+        1 - X["pct_code_in_first_commit"]
+    )
+    X["meaningful_commits"] = X["num_commits"] * (
+        1 - X["pct_generic_commit_msgs"]
+    )
+    X["loc_per_commit"] = X["lines_of_code"] / (X["num_commits"] + 1)
 
-    for col in TEXT_COLS:
-        X[col] = X[col].fillna("missing").astype(str)
-    X = pd.get_dummies(X, columns=TEXT_COLS)
+    # Map ordered categories to numeric ranks
+    cadence_map = {"sporadic": 1, "daily": 2, "frequent": 3}
+    prior_map = {"0": 0, "1-2": 1, "3-5": 2, "6+": 3}
+    age_map = {"<1": 0, "1-2": 1, "3-5": 2, "6+": 3}
 
-    bool_map = {"True": 1, "False": 0, "true": 1, "false": 0, True: 1, False: 0}
-    for col in X.columns:
-        if X[col].dtype == object or X[col].dtype == bool:
-            X[col] = X[col].map(bool_map)
-        X[col] = pd.to_numeric(X[col], errors="coerce")
+    X["commit_cadence"] = X["commit_cadence"].map(cadence_map)
+    X["author_prior_projects"] = X["author_prior_projects"].map(prior_map)
+    X["author_account_age_years"] = X["author_account_age_years"].map(age_map)
 
+    X = pd.get_dummies(X, dummy_na=True).astype(float)
     return X
 
 
@@ -39,37 +52,68 @@ def main():
     test_df = pd.read_csv("test.csv")
 
     y_train = train_df["hours_spent"].values
-    # Transform target to log(1 + hours) so squared_error minimizes exact RMSLE
-    y_train_log = np.log1p(y_train)
+    log_y = np.log1p(y_train)
 
-    X_train = prepare_features(train_df)
-    X_test = prepare_features(test_df)
+    X_train = build_features(train_df)
+    X_test = build_features(test_df)
 
-    # Align test dummy columns to match train exactly
-    X_test = X_test.reindex(columns=X_train.columns, fill_value=0)
+    # Align test columns to match train columns exactly
+    X_test = X_test.reindex(columns=X_train.columns, fill_value=0.0)
 
-    medians = X_train.median()
-    X_train = X_train.fillna(medians).fillna(0)
-    X_test = X_test.fillna(medians).fillna(0)
-
-    model = RandomForestRegressor(
-        n_estimators=300,
+    # 1. Prune noisy features (< 0.002 importance)
+    selector = RandomForestRegressor(
+        n_estimators=150,
         min_samples_leaf=3,
         n_jobs=-1,
-        random_state=42,
+        random_state=1,
     )
-    model.fit(X_train, y_train_log)
+    selector.fit(X_train.fillna(-1), log_y)
 
-    # Convert back from log(1 + hours) to hours using expm1, then cap
-    preds_hours = np.expm1(model.predict(X_test))
-    preds_hours = np.clip(preds_hours, max(0.0, y_train.min()), 140.7)
+    importances = pd.Series(
+        selector.feature_importances_, index=X_train.columns
+    )
+    good_cols = importances[importances >= 0.002].index.tolist()
 
+    X_tr_clean = X_train[good_cols]
+    X_te_clean = X_test[good_cols]
+
+    # 2. Train Clean Random Forest
+    rf_model = RandomForestRegressor(
+        n_estimators=400,
+        min_samples_leaf=3,
+        max_features=0.7,
+        n_jobs=-1,
+        random_state=1,
+    )
+    rf_model.fit(X_tr_clean.fillna(-1), log_y)
+    rf_preds = np.expm1(rf_model.predict(X_te_clean.fillna(-1)))
+
+    # 3. Train Clean HistGradientBoosting with early stopping
+    hgb_model = HistGradientBoostingRegressor(
+        learning_rate=0.03,
+        max_iter=600,
+        max_leaf_nodes=25,
+        min_samples_leaf=25,
+        l2_regularization=5.0,
+        early_stopping=True,
+        validation_fraction=0.15,
+        n_iter_no_change=25,
+        random_state=1,
+    )
+    hgb_model.fit(X_tr_clean, log_y)
+    hgb_preds = np.expm1(hgb_model.predict(X_te_clean))
+
+    # 4. 50/50 Blend + cap to [min_hours, 140.7]
+    min_h = float(max(0.0, np.min(y_train)))
+    final_preds = (0.5 * rf_preds + 0.5 * hgb_preds).clip(min_h, 140.7)
+
+    # 5. Save predictions.csv
     output = pd.DataFrame({
         "project_id": test_df["project_id"],
-        "hours_spent": np.round(preds_hours, 4),
+        "hours_spent": np.round(final_preds, 4),
     })
     output.to_csv("predictions.csv", index=False)
-    print(f"Saved {len(output)} predictions to predictions.csv")
+    print(f"Wrote {len(output)} rows to predictions.csv")
 
 
 if __name__ == "__main__":
