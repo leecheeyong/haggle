@@ -387,7 +387,7 @@ def get_fold_models(seed):
 
 
 def learn_blend_weights(oof_log, y_log):
-    n_models = oof_log.shape
+    _, n_models = oof_log.shape
     best_w = np.full(n_models, 1.0 / n_models)
     best_obj = rmsle_log(oof_log @ best_w, y_log)
 
