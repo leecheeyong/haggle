@@ -112,43 +112,52 @@ print("\nRetraining bagged models on 100% of train.csv for saved bundle...")
 pipe = DualViewPipeline(imp_threshold=0.0008)
 Xtr_tree, Xtr_hgb, Xtr_qt = pipe.fit_transform(train_sub, log_y, seed=1)
 
-# Compact models: 5-fold bagged. ExtraTrees: 2-seed bagged (n_estimators=150).
-bagged_kf = KFold(n_splits=5, shuffle=True, random_state=1)
+# Bagged retrain on 100% of train.csv.
+# Fit ONE pipeline on 100% of train_sub so all bagged models share identical
+# columns/category dtypes, then bag fresh model instances (no copy.copy on
+# Pipelines, which would overwrite folds in-place).
+print("\nRetraining bagged models on 100% of train.csv for saved bundle...")
+pipe = DualViewPipeline(imp_threshold=0.0008)
+Xtr_tree, Xtr_hgb, Xtr_qt = pipe.fit_transform(train_sub, log_y, seed=1)
+
+# Bag seeds: 5 diverse seeds for compact models, 2 seeds for ExtraTrees.
+BAG_SEEDS = [101, 202, 303, 404, 505]
+ET_SEEDS = [101, 202]
 
 trained = {}
-for name, view_type, base_model in get_fold_models(SEED):
+for m_idx, (name, view_type, base_model) in enumerate(get_fold_models(SEED)):
+    # Skip zero-weight models — they don't contribute to the blend.
+    if weights[m_idx] < 1e-6:
+        trained[name] = []
+        print(f"  {name:<14} -> 0 models (zero weight)")
+        continue
+
     cat_feats = CAT_COLS if (name == "CatBoost") else None
     fit_kwargs = {"cat_features": cat_feats} if cat_feats else {}
     model_list = []
 
     if name == "ExtraTrees":
-        # 2-seed bagged ExtraTrees with fewer estimators each
-        for s in (SEED, SEED + 1000):
+        for s in ET_SEEDS:
             m = __import__("sklearn.ensemble", fromlist=["ExtraTreesRegressor"]).ExtraTreesRegressor(
-                n_estimators=150, min_samples_leaf=2, max_features=0.65, n_jobs=2, random_state=s
+                n_estimators=160, min_samples_leaf=2, max_features=0.65, n_jobs=2, random_state=s
             )
             m.fit(Xtr_tree.to_numpy(), log_y)
             model_list.append(("tree", m))
     else:
-        # 5-fold bagged compact models
-        for bf, (btr_idx, bva_idx) in enumerate(bagged_kf.split(train_sub)):
-            btr_df = train_sub.iloc[btr_idx].reset_index(drop=True)
-            btr_log_y = log_y[btr_idx]
-            bp = DualViewPipeline(imp_threshold=0.0008)
-            bXtr_tree, bXtr_hgb, bXtr_qt = bp.fit_transform(btr_df, btr_log_y, seed=42 + bf)
-
-            m = __import__("copy").copy(base_model)
+        # Fresh model instance per seed on the same 100% fit pipe views.
+        for b_seed in BAG_SEEDS:
+            m = get_fold_models(b_seed)[m_idx][2]
             if view_type == "tree":
-                m.fit(bXtr_tree.to_numpy(), log_y)
+                m.fit(Xtr_tree.to_numpy(), log_y)
                 model_list.append(("tree", m))
             elif view_type == "hgb":
-                m.fit(bXtr_hgb, log_y, **fit_kwargs)
+                m.fit(Xtr_hgb, log_y, **fit_kwargs)
                 model_list.append(("hgb", m))
             elif view_type == "cboost":
-                m.fit(bXtr_hgb, log_y, cat_features=CAT_COLS, verbose=False)
+                m.fit(Xtr_hgb, log_y, cat_features=CAT_COLS, verbose=False)
                 model_list.append(("cboost", m))
             else:
-                m.fit(bXtr_qt.to_numpy(), log_y)
+                m.fit(Xtr_qt.to_numpy(), log_y)
                 model_list.append(("qt", m))
 
     trained[name] = model_list

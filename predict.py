@@ -120,18 +120,21 @@ def _predict_with_bundle(bundle, test_df):
     test_log = np.zeros((len(test_sub), n_models))
 
     for m_idx, name in enumerate(model_names):
+        # Skip zero-weight models — they don't affect the blend.
+        if weights[m_idx] == 0.0 or not trained.get(name):
+            continue
         model_list = trained[name]
         # Average bagged predictions per model type (variance reduction).
         bag_preds = np.zeros(len(test_sub))
-        for view_type, model in model_list:
+        for view_type, mdl in model_list:
             if view_type == "tree":
-                bag_preds += model.predict(Xte_tree.to_numpy())
+                bag_preds += mdl.predict(Xte_tree.to_numpy())
             elif view_type == "hgb":
-                bag_preds += model.predict(Xte_hgb)
+                bag_preds += mdl.predict(Xte_hgb)
             elif view_type == "cboost":
-                bag_preds += model.predict(Xte_hgb)
+                bag_preds += mdl.predict(Xte_hgb)
             else:
-                bag_preds += model.predict(Xte_qt.to_numpy())
+                bag_preds += mdl.predict(Xte_qt.to_numpy())
         test_log[:, m_idx] = bag_preds / len(model_list)
 
     pred_log = np.clip(test_log @ weights, log_y_min, log_y_max)
