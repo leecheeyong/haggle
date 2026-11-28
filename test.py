@@ -20,7 +20,11 @@ df = pd.read_csv("./train.csv")
 y = df["hours_spent"].values
 log_y = np.log1p(y)
 
-raw_cols = [c for c in df.columns if c not in EXCLUDED_COLS and not c.endswith("_hours") and not c.endswith("_bucket")]
+raw_cols = [
+    c
+    for c in df.columns
+    if c not in EXCLUDED_COLS and not c.endswith("_hours") and not c.endswith("_bucket")
+]
 
 N_SPLITS = 10
 SEED = 1
@@ -57,7 +61,9 @@ for fold, (tr_idx, va_idx) in enumerate(kf.split(df)):
             oof_log[va_idx, m_idx] = model.predict(Xva_qt.to_numpy())
 
 for m_idx, name in enumerate(model_names):
-    p = np.expm1(np.clip(oof_log[:, m_idx], log_y.min(), log_y.max())).clip(0, HOURS_CAP)
+    p = np.expm1(np.clip(oof_log[:, m_idx], log_y.min(), log_y.max())).clip(
+        0, HOURS_CAP
+    )
     print(f"10-Fold OOF {name:<14} -> RMSLE: {root_mean_squared_log_error(y, p):.5f}")
 
 weights, blended = learn_blend_weights(oof_log, log_y)
@@ -106,8 +112,16 @@ ax1.plot(diag, diag, "--", color="black", lw=1.4, label="Perfect (y = x)")
 slope, intercept = np.polyfit(val_y, holdout_pred, 1)
 x_line = np.linspace(0, 140.7, 100)
 corr = np.corrcoef(val_y, holdout_pred).item(1)
-ax1.plot(x_line, slope * x_line + intercept, color="#dc2626", lw=2.2, label=f"Trend (r = {corr:.2f})")
-ax1.set_title(f"Actual vs. Predicted (RMSLE: {holdout_rmsle:.4f}, MAE: {holdout_mae:.2f})")
+ax1.plot(
+    x_line,
+    slope * x_line + intercept,
+    color="#dc2626",
+    lw=2.2,
+    label=f"Trend (r = {corr:.2f})",
+)
+ax1.set_title(
+    f"Actual vs. Predicted (RMSLE: {holdout_rmsle:.4f}, MAE: {holdout_mae:.2f})"
+)
 ax1.set_xlabel("Actual Hours")
 ax1.set_ylabel("Predicted Hours")
 ax1.set_xlim(0, 145)

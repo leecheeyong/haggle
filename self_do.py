@@ -26,7 +26,7 @@ X["commit_cadence"] = X["commit_cadence"].map(cadence_map).fillna(0)
 
 X = X.fillna(-1)
 
-train_X, val_X, train_y, val_y = train_test_split(X, y, random_state = 1)
+train_X, val_X, train_y, val_y = train_test_split(X, y, random_state=1)
 
 for leaves in [5, 15, 30, 50, 100, 250, 500]:
     model = DecisionTreeRegressor(max_leaf_nodes=leaves, random_state=1)

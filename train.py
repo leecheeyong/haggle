@@ -22,7 +22,11 @@ df = pd.read_csv("train.csv")
 y = df["hours_spent"].values
 log_y = np.log1p(y)
 
-raw_cols = [c for c in df.columns if c not in EXCLUDED_COLS and not c.endswith("_hours") and not c.endswith("_bucket")]
+raw_cols = [
+    c
+    for c in df.columns
+    if c not in EXCLUDED_COLS and not c.endswith("_hours") and not c.endswith("_bucket")
+]
 train_sub = df[raw_cols].copy()
 
 # ---------- 10-Fold CV OOF (same as before) for blend weights ----------
@@ -34,7 +38,9 @@ model_names = [n for n, _, _ in get_fold_models(1)]
 n_models = len(model_names)
 oof_log = np.zeros((len(train_sub), n_models))
 
-print(f"Running {N_SPLITS}-Fold CV on {len(train_sub)} training rows (for blend weights)...")
+print(
+    f"Running {N_SPLITS}-Fold CV on {len(train_sub)} training rows (for blend weights)..."
+)
 for fold, (tr_idx, va_idx) in enumerate(kf.split(train_sub)):
     tr_df = train_sub.iloc[tr_idx].reset_index(drop=True)
     va_df = train_sub.iloc[va_idx].reset_index(drop=True)
@@ -62,7 +68,9 @@ for fold, (tr_idx, va_idx) in enumerate(kf.split(train_sub)):
             oof_log[va_idx, m_idx] = model.predict(Xva_qt.to_numpy())
 
 for m_idx, name in enumerate(model_names):
-    p = np.expm1(np.clip(oof_log[:, m_idx], log_y.min(), log_y.max())).clip(0, HOURS_CAP)
+    p = np.expm1(np.clip(oof_log[:, m_idx], log_y.min(), log_y.max())).clip(
+        0, HOURS_CAP
+    )
     print(f"10-Fold OOF {name:<14} -> RMSLE: {root_mean_squared_log_error(y, p):.5f}")
 
 weights, blended = learn_blend_weights(oof_log, log_y)
@@ -138,8 +146,14 @@ for m_idx, (name, view_type, base_model) in enumerate(get_fold_models(SEED)):
 
     if name == "ExtraTrees":
         for s in ET_SEEDS:
-            m = __import__("sklearn.ensemble", fromlist=["ExtraTreesRegressor"]).ExtraTreesRegressor(
-                n_estimators=160, min_samples_leaf=2, max_features=0.65, n_jobs=2, random_state=s
+            m = __import__(
+                "sklearn.ensemble", fromlist=["ExtraTreesRegressor"]
+            ).ExtraTreesRegressor(
+                n_estimators=160,
+                min_samples_leaf=2,
+                max_features=0.65,
+                n_jobs=2,
+                random_state=s,
             )
             m.fit(Xtr_tree.to_numpy(), log_y)
             model_list.append(("tree", m))
@@ -196,7 +210,9 @@ ax1.plot(
     lw=2.2,
     label=f"Trend (r = {corr:.2f})",
 )
-ax1.set_title(f"Actual vs. Predicted (RMSLE: {holdout_rmsle:.4f}, MAE: {holdout_mae:.2f})")
+ax1.set_title(
+    f"Actual vs. Predicted (RMSLE: {holdout_rmsle:.4f}, MAE: {holdout_mae:.2f})"
+)
 ax1.set_xlabel("Actual Hours")
 ax1.set_ylabel("Predicted Hours")
 ax1.set_xlim(0, 145)

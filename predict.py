@@ -52,9 +52,7 @@ def _fallback_predict(train_df, test_df, n_splits=5):
         Xva_tree, Xva_hgb, Xva_qt = pipe.transform(va_df)
         Xte_tree, Xte_hgb, Xte_qt = pipe.transform(test_sub)
 
-        for m_idx, (name, view_type, model) in enumerate(
-            get_fold_models(42 + fold)
-        ):
+        for m_idx, (name, view_type, model) in enumerate(get_fold_models(42 + fold)):
             cat_feats = CAT_COLS if (name == "CatBoost") else None
             fit_kwargs = {"cat_features": cat_feats} if cat_feats else {}
             if view_type == "tree":

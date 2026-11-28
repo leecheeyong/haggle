@@ -113,18 +113,12 @@ def add_domain_features(X):
     X["idle_days"] = (X["project_span_days"] - X["active_commit_days"]).clip(lower=0)
     X["commits_per_active_day"] = X["num_commits"] / (X["active_commit_days"] + 1)
     X["active_span_ratio"] = X["active_commit_days"] / (X["project_span_days"] + 1)
-    X["real_lines_added"] = X["lines_added_total"] * (
-        1 - X["pct_code_in_first_commit"]
+    X["real_lines_added"] = X["lines_added_total"] * (1 - X["pct_code_in_first_commit"])
+    X["non_spike_lines"] = (X["lines_added_total"] - X["max_lines_in_one_commit"]).clip(
+        lower=0
     )
-    X["non_spike_lines"] = (
-        X["lines_added_total"] - X["max_lines_in_one_commit"]
-    ).clip(lower=0)
-    X["max_commit_share"] = X["max_lines_in_one_commit"] / (
-        X["lines_added_total"] + 1
-    )
-    X["meaningful_commits"] = X["num_commits"] * (
-        1 - X["pct_generic_commit_msgs"]
-    )
+    X["max_commit_share"] = X["max_lines_in_one_commit"] / (X["lines_added_total"] + 1)
+    X["meaningful_commits"] = X["num_commits"] * (1 - X["pct_generic_commit_msgs"])
     X["real_loc"] = X["lines_of_code"] * (1 - X["pct_code_in_first_commit"])
     X["exec_loc"] = X["lines_of_code"] * (
         1 - X["comment_line_ratio"].fillna(0).clip(0, 1)
@@ -147,9 +141,11 @@ def add_domain_features(X):
     ].fillna(0)
 
     # Clone / template / AI discounts
-    X["authentic_loc"] = X["real_loc"] * (
-        1 - 0.5 * X["is_clone_or_tutorial"].fillna(0)
-    ) * (1 - 0.3 * X["is_forked_from_template"].fillna(0))
+    X["authentic_loc"] = (
+        X["real_loc"]
+        * (1 - 0.5 * X["is_clone_or_tutorial"].fillna(0))
+        * (1 - 0.3 * X["is_forked_from_template"].fillna(0))
+    )
     X["ai_loc_ratio"] = X["mentions_ai_api"].fillna(0) * X["real_loc"]
 
     # Repo architecture / refactoring signals
@@ -161,9 +157,7 @@ def add_domain_features(X):
     X["prs_per_commit"] = X["num_pull_requests"] / (X["num_commits"] + 1)
     X["stars_per_commit"] = X["stars"] / (X["num_commits"] + 1)
     X["forks_per_commit"] = X["forks"] / (X["num_commits"] + 1)
-    X["commit_authors_per_commit"] = X["num_commit_authors"] / (
-        X["num_commits"] + 1
-    )
+    X["commit_authors_per_commit"] = X["num_commit_authors"] / (X["num_commits"] + 1)
 
     # Game / custom art effort
     X["game_asset_effort"] = X["uses_game_engine"].fillna(0) * np.log1p(
@@ -244,14 +238,10 @@ class DualViewPipeline:
         cats = X[CAT_COLS].fillna("missing").astype(str)
         try:
             te_cv = KFold(n_splits=5, shuffle=True, random_state=seed)
-            te = TargetEncoder(
-                target_type="continuous", smooth="auto", cv=te_cv
-            )
+            te = TargetEncoder(target_type="continuous", smooth="auto", cv=te_cv)
             X[self.te_cols_] = te.fit_transform(cats, y)
         except Exception:
-            te = TargetEncoder(
-                target_type="continuous", smooth="auto", cv=5
-            )
+            te = TargetEncoder(target_type="continuous", smooth="auto", cv=5)
             X[self.te_cols_] = te.fit_transform(cats, y)
         self.te_ = te
 

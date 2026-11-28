@@ -26,7 +26,7 @@ X["commit_cadence"] = X["commit_cadence"].map(cadence_map).fillna(0)
 
 X = X.fillna(-1)
 
-train_X, val_X, train_y, val_y = train_test_split(X, y, random_state = 1)
+train_X, val_X, train_y, val_y = train_test_split(X, y, random_state=1)
 
 model = RandomForestRegressor(random_state=1)
 model.fit(train_X, train_y)
