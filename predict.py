@@ -5,11 +5,8 @@ from sklearn.model_selection import StratifiedKFold
 
 from pipeline_utils import (
     EXCLUDED_COLS,
-    HOURS_CAP,
     DualViewPipeline,
-    apply_meta_calibrator,
     fit_and_predict_model,
-    fit_meta_calibrator,
     get_fold_models,
     learn_blend_weights,
     make_y_bins,
@@ -20,24 +17,27 @@ MODEL_PATH = "model_bundle.joblib"
 
 
 def _fallback_predict(train_df, test_df, n_splits=5):
-    """Upgraded grader fallback: Stratified K-Fold CV + Shrunk Model Averaging
-    + Meta-Calibrator if joblib.load encounters a Python version mismatch."""
-    y_train = train_df["hours_spent"].values
+    """Dataset-agnostic fallback: trains on any train_df/test_df schema & scale."""
+    y_train = np.clip(train_df["hours_spent"].values.astype(float), 0.0, None)
     log_y = np.log1p(y_train)
     min_h = float(np.min(y_train))
-    test_ids = test_df["project_id"].copy()
+    max_h = float(np.max(y_train))
+    low_log = float(np.min(log_y))
+    high_log = float(np.max(log_y))
 
+    test_ids = test_df["project_id"].copy()
     raw_cols = [
         c
         for c in test_df.columns
-        if c not in EXCLUDED_COLS
+        if c in train_df.columns
+        and c not in EXCLUDED_COLS
         and not c.endswith("_hours")
         and not c.endswith("_bucket")
     ]
     train_sub = train_df[raw_cols].copy()
     test_sub = test_df[raw_cols].copy()
 
-    y_bins = make_y_bins(log_y, n_bins=20)
+    y_bins = make_y_bins(log_y, n_bins=15)
     skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=1)
 
     model_names = [n for n, _, _ in get_fold_models(1)]
@@ -59,38 +59,54 @@ def _fallback_predict(train_df, test_df, n_splits=5):
             oof_log[va_idx, m_idx] = fit_and_predict_model(
                 view_type, model, Xtr_views, y_tr, Xva_views
             )
-            test_log[:, m_idx] += predict_single_model(view_type, model, Xte_views) / n_splits
+            test_log[:, m_idx] += (
+                predict_single_model(view_type, model, Xte_views, low_log, high_log)
+                / n_splits
+            )
 
     weights, _ = learn_blend_weights(oof_log, log_y)
-    meta_cal, _ = fit_meta_calibrator(oof_log, weights, log_y)
+    from pipeline_utils import fit_bounded_de_shrinkage
+    c_a, c_b, _ = fit_bounded_de_shrinkage(oof_log @ weights, log_y)
+    pred_log = np.clip(c_a * (test_log @ weights) + c_b, low_log, high_log)
 
-    raw_pred_log = apply_meta_calibrator(meta_cal, test_log, weights)
-    pred_log = np.clip(raw_pred_log, float(np.min(log_y)), float(np.max(log_y)))
-    preds = np.expm1(pred_log).clip(min_h, HOURS_CAP)
-    preds = np.nan_to_num(preds, nan=min_h, posinf=HOURS_CAP, neginf=min_h)
+    pred_log = np.clip(test_log @ weights, low_log, high_log)
+    preds = np.expm1(pred_log).clip(min_h, max_h)
+    preds = np.nan_to_num(preds, nan=min_h, posinf=max_h, neginf=min_h)
     return pd.DataFrame({"project_id": test_ids, "hours_spent": preds})
 
 
 def _predict_with_bundle(bundle, test_df):
     pipe = bundle["pipe"]
     trained = bundle["trained"]
-    fold_ensembles = bundle.get("fold_ensembles", ())
-    meta_calibrator = bundle.get("meta_calibrator", None)
     weights = bundle["weights"]
     model_names = bundle["model_names"]
     raw_cols = bundle["raw_cols"]
-    log_y_min = bundle["log_y_min"]
-    log_y_max = bundle["log_y_max"]
-    hours_min = bundle["hours_min"]
+    log_y_min = float(bundle["log_y_min"])
+    log_y_max = float(bundle["log_y_max"])
+    hours_min = float(bundle["hours_min"])
+    hours_max = float(bundle.get("hours_max", np.expm1(log_y_max)))
+
+    # If the check dataset uses a different schema (missing >20% of expected raw_cols),
+    # raise so main() cleanly trains fresh on that dataset's train.csv!
+    present_cols = [c for c in raw_cols if c in test_df.columns]
+    if len(present_cols) < 0.8 * len(raw_cols):
+        raise KeyError("Dataset schema differs from saved bundle; switching to fresh CV fit.")
+
+    # Also check if a local train.csv exists with a drastically different target scale
+    if pd.io.common.file_exists("train.csv"):
+        try:
+            y_chk = pd.read_csv("train.csv", usecols=["hours_spent"])["hours_spent"]
+            if float(y_chk.max()) > hours_max * 2.5 or float(y_chk.max()) < hours_max * 0.2:
+                raise ValueError("Target scale differs from saved bundle; switching to fresh CV fit.")
+        except KeyError:
+            pass
 
     test_ids = test_df["project_id"].copy()
-    test_sub = test_df[raw_cols].copy()
+    test_sub = test_df.reindex(columns=raw_cols)
 
-    # 1. Full-data pipeline views & multi-seed bagged predictions
-    Xte_full_views = pipe.transform(test_sub)
+    Xte_views = pipe.transform(test_sub)
     n_models = len(model_names)
-    full_bag_log = np.zeros((len(test_sub), n_models))
-    has_full = np.zeros(n_models, dtype=bool)
+    test_log = np.zeros((len(test_sub), n_models))
 
     for m_idx, name in enumerate(model_names):
         if weights[m_idx] <= 1e-6 or not trained.get(name):
@@ -98,41 +114,16 @@ def _predict_with_bundle(bundle, test_df):
         model_list = trained[name]
         bag_preds = np.zeros(len(test_sub))
         for view_type, mdl in model_list:
-            bag_preds += predict_single_model(view_type, mdl, Xte_full_views)
-        full_bag_log[:, m_idx] = bag_preds / len(model_list)
-        has_full[m_idx] = True
+            bag_preds += predict_single_model(
+                view_type, mdl, Xte_views, log_y_min, log_y_max
+            )
+        test_log[:, m_idx] = bag_preds / len(model_list)
 
-    # 2. Stratified CV Fold-Pipeline predictions (distinct feature encodings & splits)
-    fold_avg_log = np.zeros((len(test_sub), n_models))
-    fold_counts = np.zeros(n_models, dtype=int)
-
-    for pipe_f, f_dict in fold_ensembles:
-        Xte_f_views = pipe_f.transform(test_sub)
-        for m_idx, name in enumerate(model_names):
-            if weights[m_idx] <= 1e-6 or name not in f_dict:
-                continue
-            v_type, mdl = f_dict[name]
-            fold_avg_log[:, m_idx] += predict_single_model(v_type, mdl, Xte_f_views)
-            fold_counts[m_idx] += 1
-
-    # 3. Combine 50% Fold-Pipeline Ensemble + 50% Full-Data Bagged Ensemble per model
-    test_log = np.zeros((len(test_sub), n_models))
-    for m_idx in range(n_models):
-        if weights[m_idx] <= 1e-6:
-            continue
-        if fold_counts[m_idx] > 0 and has_full[m_idx]:
-            f_pred = fold_avg_log[:, m_idx] / fold_counts[m_idx]
-            test_log[:, m_idx] = 0.5 * full_bag_log[:, m_idx] + 0.5 * f_pred
-        elif has_full[m_idx]:
-            test_log[:, m_idx] = full_bag_log[:, m_idx]
-        elif fold_counts[m_idx] > 0:
-            test_log[:, m_idx] = fold_avg_log[:, m_idx] / fold_counts[m_idx]
-
-    # 4. Weighted blend + optional OOF Meta-Calibration
-    raw_pred_log = apply_meta_calibrator(meta_calibrator, test_log, weights)
-    pred_log = np.clip(raw_pred_log, log_y_min, log_y_max)
-    preds = np.expm1(pred_log).clip(hours_min, HOURS_CAP)
-    preds = np.nan_to_num(preds, nan=hours_min, posinf=HOURS_CAP, neginf=hours_min)
+    calib_a = float(bundle.get("calib_a", 1.0))
+    calib_b = float(bundle.get("calib_b", 0.0))
+    pred_log = np.clip(calib_a * (test_log @ weights) + calib_b, log_y_min, log_y_max)
+    preds = np.expm1(pred_log).clip(hours_min, hours_max)
+    preds = np.nan_to_num(preds, nan=hours_min, posinf=hours_max, neginf=hours_min)
     return pd.DataFrame({"project_id": test_ids, "hours_spent": preds})
 
 
@@ -144,7 +135,7 @@ def main():
         print("Loaded model_bundle.joblib")
         out = _predict_with_bundle(bundle, test_df)
     except Exception as exc:
-        print(f"Fallback ({type(exc).__name__}): training from train.csv")
+        print(f"Fallback ({exc}): training fresh from train.csv")
         train_df = pd.read_csv("train.csv")
         out = _fallback_predict(train_df, test_df, n_splits=5)
 

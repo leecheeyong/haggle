@@ -1,8 +1,5 @@
 # Project Review Hours Prediction
 
-## Overview
-Predict `hours_spent` (capped at 140.7) for GitHub/Hack Club-style projects using **out-of-sample generalization** (lowest RMSLE), not memorization of `train.csv`. The pipeline trains offline in `train.py` and infers from a saved `model_bundle.joblib` in `predict.py`.
-
 ## How to Run
 
 ```bash
