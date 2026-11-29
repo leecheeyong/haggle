@@ -1,7 +1,7 @@
 import joblib
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import KFold
+from sklearn.model_selection import StratifiedKFold
 
 from pipeline_utils import (
     CAT_COLS,
@@ -15,9 +15,8 @@ from pipeline_utils import (
 MODEL_PATH = "model_bundle.joblib"
 
 
-def _fallback_predict(train_df, test_df, n_splits=5):
-    """Fast, shift-resistant fallback using the exact same L2-diversified blend
-    if Python version differs between local sandbox and grader."""
+def _fallback_predict(train_df, test_df, n_splits=6):
+    """Stratified 6-Fold CV fallback using the exact ff450fc+ models & blend."""
     y_train = train_df["hours_spent"].values
     log_y = np.log1p(y_train)
     min_h = float(np.min(y_train))
@@ -32,13 +31,14 @@ def _fallback_predict(train_df, test_df, n_splits=5):
     train_sub = train_df[raw_cols].copy()
     test_sub = test_df[raw_cols].copy()
 
-    kf = KFold(n_splits=n_splits, shuffle=True, random_state=1)
+    y_bins = pd.qcut(log_y, q=15, labels=False, duplicates="drop")
+    kf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=1)
     model_names = [n for n, _, _ in get_fold_models(1)]
     n_models = len(model_names)
     oof_log = np.zeros((len(train_sub), n_models))
     test_log = np.zeros((len(test_sub), n_models))
 
-    for fold, (tr_idx, va_idx) in enumerate(kf.split(train_sub)):
+    for fold, (tr_idx, va_idx) in enumerate(kf.split(train_sub, y_bins)):
         tr_df = train_sub.iloc[tr_idx].reset_index(drop=True)
         va_df = train_sub.iloc[va_idx].reset_index(drop=True)
         y_tr = log_y[tr_idx]
@@ -57,14 +57,6 @@ def _fallback_predict(train_df, test_df, n_splits=5):
                 model.fit(Xtr_hgb, y_tr)
                 oof_log[va_idx, m_idx] = model.predict(Xva_hgb)
                 test_log[:, m_idx] += model.predict(Xte_hgb) / n_splits
-            elif view_type == "hgb_poisson":
-                model.fit(Xtr_hgb, np.expm1(y_tr))
-                oof_log[va_idx, m_idx] = np.log1p(
-                    np.clip(model.predict(Xva_hgb), 0, None)
-                )
-                test_log[:, m_idx] += (
-                    np.log1p(np.clip(model.predict(Xte_hgb), 0, None)) / n_splits
-                )
             elif view_type == "cboost":
                 model.fit(Xtr_hgb, y_tr, cat_features=CAT_COLS, verbose=False)
                 oof_log[va_idx, m_idx] = model.predict(Xva_hgb)
@@ -108,8 +100,6 @@ def _predict_with_bundle(bundle, test_df):
                 bag_preds += mdl.predict(Xte_tree.to_numpy())
             elif view_type == "hgb":
                 bag_preds += mdl.predict(Xte_hgb)
-            elif view_type == "hgb_poisson":
-                bag_preds += np.log1p(np.clip(mdl.predict(Xte_hgb), 0, None))
             elif view_type == "cboost":
                 bag_preds += mdl.predict(Xte_hgb)
             else:
@@ -132,7 +122,7 @@ def main():
     except Exception:
         print("Fallback: training from train.csv")
         train_df = pd.read_csv("train.csv")
-        out = _fallback_predict(train_df, test_df, n_splits=5)
+        out = _fallback_predict(train_df, test_df, n_splits=6)
 
     out["hours_spent"] = np.round(out["hours_spent"], 4)
     out.to_csv("predictions.csv", index=False)

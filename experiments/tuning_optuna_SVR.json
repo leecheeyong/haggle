@@ -1,0 +1,152 @@
+{
+  "model": "SVR",
+  "best_value": 0.7115896830377819,
+  "best_params": {
+    "C": 0.3604019043340776,
+    "epsilon": 0.03920316293139672,
+    "gamma": 0.0007554946857121068,
+    "n_quantiles": 100
+  },
+  "default_params": {
+    "C": 1.0,
+    "epsilon": 0.1,
+    "gamma": 0.004,
+    "n_quantiles": 100
+  },
+  "n_trials": 12,
+  "runtime_s": 27.460801362991333,
+  "trials": [
+    {
+      "number": 0,
+      "state": "TrialState.COMPLETE",
+      "value": 0.7477107495299156,
+      "params": {
+        "C": 1.0,
+        "epsilon": 0.1,
+        "gamma": 0.004,
+        "n_quantiles": 100
+      }
+    },
+    {
+      "number": 1,
+      "state": "TrialState.COMPLETE",
+      "value": 0.7548827924435737,
+      "params": {
+        "C": 0.15751252870808502,
+        "epsilon": 0.06385185127925404,
+        "gamma": 0.0025132523776757484,
+        "n_quantiles": 100
+      }
+    },
+    {
+      "number": 2,
+      "state": "TrialState.COMPLETE",
+      "value": 0.9545694709161008,
+      "params": {
+        "C": 0.26202732406839563,
+        "epsilon": 0.13329689080538182,
+        "gamma": 0.017138260074121687,
+        "n_quantiles": 100
+      }
+    },
+    {
+      "number": 3,
+      "state": "TrialState.COMPLETE",
+      "value": 0.7207864341868314,
+      "params": {
+        "C": 3.0017986883702217,
+        "epsilon": 0.0925256201808679,
+        "gamma": 0.001959448824404763,
+        "n_quantiles": 100
+      }
+    },
+    {
+      "number": 4,
+      "state": "TrialState.COMPLETE",
+      "value": 0.7220860403649125,
+      "params": {
+        "C": 5.127565734629785,
+        "epsilon": 0.18554084967925838,
+        "gamma": 0.001921052530005155,
+        "n_quantiles": 100
+      }
+    },
+    {
+      "number": 5,
+      "state": "TrialState.COMPLETE",
+      "value": 0.7295621617032475,
+      "params": {
+        "C": 13.398510779987758,
+        "epsilon": 0.07198116381467574,
+        "gamma": 0.00216427459991735,
+        "n_quantiles": 100
+      }
+    },
+    {
+      "number": 6,
+      "state": "TrialState.PRUNED",
+      "value": 0.8700279094148962,
+      "params": {
+        "C": 9.130438006878796,
+        "epsilon": 0.029823068320069566,
+        "gamma": 0.00963959191710107,
+        "n_quantiles": 300
+      }
+    },
+    {
+      "number": 7,
+      "state": "TrialState.PRUNED",
+      "value": 0.74429442722613,
+      "params": {
+        "C": 0.1854727831578019,
+        "epsilon": 0.220558873319747,
+        "gamma": 0.002554500659286448,
+        "n_quantiles": 100
+      }
+    },
+    {
+      "number": 8,
+      "state": "TrialState.PRUNED",
+      "value": 0.864146247691441,
+      "params": {
+        "C": 0.06640354738218415,
+        "epsilon": 0.07925203050455416,
+        "gamma": 0.0044832666920713625,
+        "n_quantiles": 300
+      }
+    },
+    {
+      "number": 9,
+      "state": "TrialState.COMPLETE",
+      "value": 0.7115896830377819,
+      "params": {
+        "C": 0.3604019043340776,
+        "epsilon": 0.03920316293139672,
+        "gamma": 0.0007554946857121068,
+        "n_quantiles": 100
+      }
+    },
+    {
+      "number": 10,
+      "state": "TrialState.PRUNED",
+      "value": 0.7251610569821085,
+      "params": {
+        "C": 0.09578614866185797,
+        "epsilon": 0.014493858458111724,
+        "gamma": 0.000601320654287459,
+        "n_quantiles": 100
+      }
+    },
+    {
+      "number": 11,
+      "state": "TrialState.PRUNED",
+      "value": 0.7242262659988443,
+      "params": {
+        "C": 9.897522041620046,
+        "epsilon": 0.02377238690432119,
+        "gamma": 0.0005372798871393157,
+        "n_quantiles": 100
+      }
+    }
+  ]
+}

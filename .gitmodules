@@ -1,0 +1,3 @@
+[submodule "haggle2"]
+	path = haggle2
+	url = https://github.com/leecheeyong/haggle2.git

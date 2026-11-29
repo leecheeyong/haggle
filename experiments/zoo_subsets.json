@@ -1,0 +1,9 @@
+{
+  "core": ["ExtraTrees", "HistGB_Native", "HistGB_Deep", "KernelRidge"],
+  "core_rf": ["ExtraTrees", "HistGB_Native", "HistGB_Deep", "KernelRidge", "RandomForest"],
+  "core_svr": ["ExtraTrees", "HistGB_Native", "HistGB_Deep", "KernelRidge", "SVR"],
+  "core_rf_svr": ["ExtraTrees", "HistGB_Native", "HistGB_Deep", "KernelRidge", "RandomForest", "SVR"],
+  "core_rf_svr_knn": ["ExtraTrees", "HistGB_Native", "HistGB_Deep", "KernelRidge", "RandomForest", "SVR", "KNN"],
+  "core_rf_svr_ridge": ["ExtraTrees", "HistGB_Native", "HistGB_Deep", "KernelRidge", "RandomForest", "SVR", "Ridge"],
+  "all": ["ExtraTrees", "RandomForest", "HistGB_Native", "HistGB_Deep", "KernelRidge", "SVR", "KNN", "Ridge"]
+}

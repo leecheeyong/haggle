@@ -4,9 +4,9 @@ import joblib
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import ExtraTreesRegressor, RandomForestRegressor
+from sklearn.ensemble import ExtraTreesRegressor
 from sklearn.metrics import mean_absolute_error, root_mean_squared_log_error
-from sklearn.model_selection import GroupKFold, KFold, train_test_split
+from sklearn.model_selection import StratifiedKFold, train_test_split
 
 from pipeline_utils import (
     CAT_COLS,
@@ -29,20 +29,21 @@ raw_cols = [
 ]
 train_sub = df[raw_cols].copy()
 
-# ---------- 10-Fold CV OOF for blend weights ----------
+# ---------- 10-Fold Stratified CV OOF for blend weights ----------
 N_SPLITS = 10
 SEED = 1
-kf = KFold(n_splits=N_SPLITS, shuffle=True, random_state=SEED)
+y_bins = pd.qcut(log_y, q=20, labels=False, duplicates="drop")
+kf = StratifiedKFold(n_splits=N_SPLITS, shuffle=True, random_state=SEED)
 
 model_names = [n for n, _, _ in get_fold_models(SEED)]
 n_models = len(model_names)
 oof_log = np.zeros((len(train_sub), n_models))
 
 print(
-    f"Running {N_SPLITS}-Fold CV on {len(train_sub)} training rows "
-    f"across {n_models} requirements.txt-native models..."
+    f"Running {N_SPLITS}-Fold Stratified CV on {len(train_sub)} training rows "
+    f"across {n_models} ff450fc+ models..."
 )
-for fold, (tr_idx, va_idx) in enumerate(kf.split(train_sub)):
+for fold, (tr_idx, va_idx) in enumerate(kf.split(train_sub, y_bins)):
     tr_df = train_sub.iloc[tr_idx].reset_index(drop=True)
     va_df = train_sub.iloc[va_idx].reset_index(drop=True)
     y_tr = log_y[tr_idx]
@@ -58,9 +59,6 @@ for fold, (tr_idx, va_idx) in enumerate(kf.split(train_sub)):
         elif view_type == "hgb":
             model.fit(Xtr_hgb, y_tr)
             oof_log[va_idx, m_idx] = model.predict(Xva_hgb)
-        elif view_type == "hgb_poisson":
-            model.fit(Xtr_hgb, np.expm1(y_tr))
-            oof_log[va_idx, m_idx] = np.log1p(np.clip(model.predict(Xva_hgb), 0, None))
         elif view_type == "cboost":
             model.fit(Xtr_hgb, y_tr, cat_features=CAT_COLS, verbose=False)
             oof_log[va_idx, m_idx] = model.predict(Xva_hgb)
@@ -82,45 +80,11 @@ blended_pred = np.clip(oof_log @ weights, log_y.min(), log_y.max())
 blended_hours = np.expm1(blended_pred).clip(0, HOURS_CAP)
 oof_rmsle = root_mean_squared_log_error(y, blended_hours)
 
-print("\n--- Learned Shift-Resilient Blend Weights ---")
+print("\n--- Bootstrap-Bagged Blend Weights ---")
 for name, w in zip(model_names, weights):
     print(f"  {name:<16}: {w:.4f}")
 print(f"\n10-Fold OOF Blended RMSLE: {oof_rmsle:.5f}")
 print(f"Finished CV in {time.time() - t0:.1f} seconds!")
-
-# ---------- Unseen-Framework GroupKFold Check (Simulates Live Cohort Shift!) ----------
-if "framework" in train_sub.columns:
-    gkf = GroupKFold(n_splits=5)
-    grp_labels = train_sub["framework"].fillna("missing").astype(str)
-    g_oof = np.zeros((len(train_sub), n_models))
-    for g_fold, (gtr_i, gva_i) in enumerate(gkf.split(train_sub, log_y, groups=grp_labels)):
-        g_pipe = DualViewPipeline(imp_threshold=0.0008)
-        Xt_tr, Xh_tr, Xq_tr = g_pipe.fit_transform(
-            train_sub.iloc[gtr_i].reset_index(drop=True), log_y[gtr_i], seed=10 + g_fold
-        )
-        Xt_va, Xh_va, Xq_va = g_pipe.transform(
-            train_sub.iloc[gva_i].reset_index(drop=True)
-        )
-        for m_idx, (name, view_type, model) in enumerate(get_fold_models(10 + g_fold)):
-            if weights[m_idx] < 1e-6:
-                continue
-            if view_type == "tree":
-                model.fit(Xt_tr.to_numpy(), log_y[gtr_i])
-                g_oof[gva_i, m_idx] = model.predict(Xt_va.to_numpy())
-            elif view_type == "hgb":
-                model.fit(Xh_tr, log_y[gtr_i])
-                g_oof[gva_i, m_idx] = model.predict(Xh_va)
-            elif view_type == "hgb_poisson":
-                model.fit(Xh_tr, np.expm1(log_y[gtr_i]))
-                g_oof[gva_i, m_idx] = np.log1p(np.clip(model.predict(Xh_va), 0, None))
-            elif view_type == "cboost":
-                model.fit(Xh_tr, log_y[gtr_i], cat_features=CAT_COLS, verbose=False)
-                g_oof[gva_i, m_idx] = model.predict(Xh_va)
-            else:
-                model.fit(Xq_tr.to_numpy(), log_y[gtr_i])
-                g_oof[gva_i, m_idx] = model.predict(Xq_va.to_numpy())
-    g_pred = np.expm1(np.clip(g_oof @ weights, log_y.min(), log_y.max())).clip(0, HOURS_CAP)
-    print(f"Unseen-Framework 5-Fold Shift RMSLE: {root_mean_squared_log_error(y, g_pred):.5f}")
 
 # ---------- Holdout sanity check (random_state=1) ----------
 holdout_df, val_df, holdout_y, val_y = train_test_split(
@@ -128,11 +92,11 @@ holdout_df, val_df, holdout_y, val_y = train_test_split(
 )
 holdout_log_y = np.log1p(holdout_y)
 pipe_ho = DualViewPipeline(imp_threshold=0.0008)
-Xtr_tree, Xtr_hgb, Xtr_qt = pipe_ho.fit_transform(holdout_df, holdout_log_y, seed=SEED)
+Xtr_tree, Xtr_hgb, Xtr_qt = pipe_ho.fit_transform(holdout_df, holdout_log_y, seed=1)
 Xva_tree, Xva_hgb, Xva_qt = pipe_ho.transform(val_df)
 
 fold_preds = np.zeros((len(val_df), n_models))
-for m_idx, (name, view_type, model) in enumerate(get_fold_models(SEED)):
+for m_idx, (name, view_type, model) in enumerate(get_fold_models(1)):
     if weights[m_idx] < 1e-6:
         continue
     if view_type == "tree":
@@ -141,9 +105,6 @@ for m_idx, (name, view_type, model) in enumerate(get_fold_models(SEED)):
     elif view_type == "hgb":
         model.fit(Xtr_hgb, holdout_log_y)
         fold_preds[:, m_idx] = model.predict(Xva_hgb)
-    elif view_type == "hgb_poisson":
-        model.fit(Xtr_hgb, np.expm1(holdout_log_y))
-        fold_preds[:, m_idx] = np.log1p(np.clip(model.predict(Xva_hgb), 0, None))
     elif view_type == "cboost":
         model.fit(Xtr_hgb, holdout_log_y, cat_features=CAT_COLS, verbose=False)
         fold_preds[:, m_idx] = model.predict(Xva_hgb)
@@ -157,14 +118,17 @@ holdout_rmsle = root_mean_squared_log_error(val_y, holdout_pred)
 holdout_mae = mean_absolute_error(val_y, holdout_pred)
 print(f"Holdout (random_state=1) RMSLE: {holdout_rmsle:.5f} | MAE: {holdout_mae:.2f}")
 
-# ---------- Bagged retrain on 100% of train.csv (< 28 MB bundle) ----------
+# ---------- Bagged retrain on 100% of train.csv (exact ff450fc seeds) ----------
 print("\nRetraining bagged models on 100% of train.csv for saved bundle...")
 pipe = DualViewPipeline(imp_threshold=0.0008)
-Xtr_tree, Xtr_hgb, Xtr_qt = pipe.fit_transform(train_sub, log_y, seed=SEED)
+Xtr_tree, Xtr_hgb, Xtr_qt = pipe.fit_transform(train_sub, log_y, seed=1)
 
-BAG_SEEDS = (101, 202, 303, 404)
-SVR_SEEDS = (101, 202)
-FOREST_SEEDS = (101,)
+# Use fewer bag seeds for low-weight models to keep bundle < 30 MB
+BAG_SEEDS = (101, 202, 303, 404, 505)
+ET_SEEDS = (101,)  # Only 1 bag for ExtraTrees (large models)
+# Models with weight < 0.05 get fewer bags
+MIN_BAG_WEIGHT = 0.05
+MIN_BAG_SEEDS = 3
 
 trained = {}
 for m_idx, (name, view_type, _) in enumerate(get_fold_models(SEED)):
@@ -173,11 +137,17 @@ for m_idx, (name, view_type, _) in enumerate(get_fold_models(SEED)):
         print(f"  {name:<16} -> 0 models (zero weight)")
         continue
 
+    # Determine number of bags based on weight
+    n_bags = len(BAG_SEEDS) if weights[m_idx] >= MIN_BAG_WEIGHT else MIN_BAG_SEEDS
+    bag_seeds = BAG_SEEDS if weights[m_idx] >= MIN_BAG_WEIGHT else BAG_SEEDS[:MIN_BAG_SEEDS]
+    if name == "ExtraTrees":
+        bag_seeds = ET_SEEDS
+
     model_list = []
     if name == "ExtraTrees":
-        for s in FOREST_SEEDS:
+        for s in ET_SEEDS:
             m = ExtraTreesRegressor(
-                n_estimators=160,
+                n_estimators=120,  # Reduced from 160 to save space
                 min_samples_leaf=2,
                 max_features=0.65,
                 n_jobs=2,
@@ -185,27 +155,15 @@ for m_idx, (name, view_type, _) in enumerate(get_fold_models(SEED)):
             )
             m.fit(Xtr_tree.to_numpy(), log_y)
             model_list.append(("tree", m))
-    elif name == "RandomForest":
-        for s in FOREST_SEEDS:
-            m = RandomForestRegressor(
-                n_estimators=150,
-                min_samples_leaf=3,
-                max_features=0.55,
-                n_jobs=2,
-                random_state=s,
-            )
-            m.fit(Xtr_tree.to_numpy(), log_y)
-            model_list.append(("tree", m))
     else:
-        seeds = SVR_SEEDS if name == "SVRQT" else BAG_SEEDS
-        for b_seed in seeds:
+        for b_seed in bag_seeds:
             m = get_fold_models(b_seed)[m_idx][2]
-            if view_type == "hgb":
+            if view_type == "tree":
+                m.fit(Xtr_tree.to_numpy(), log_y)
+                model_list.append(("tree", m))
+            elif view_type == "hgb":
                 m.fit(Xtr_hgb, log_y)
                 model_list.append(("hgb", m))
-            elif view_type == "hgb_poisson":
-                m.fit(Xtr_hgb, np.expm1(log_y))
-                model_list.append(("hgb_poisson", m))
             elif view_type == "cboost":
                 m.fit(Xtr_hgb, log_y, cat_features=CAT_COLS, verbose=False)
                 model_list.append(("cboost", m))
@@ -226,7 +184,7 @@ bundle = {
     "log_y_max": float(log_y.max()),
     "hours_min": float(y.min()),
 }
-joblib.dump(bundle, "model_bundle.joblib", compress=9, protocol=4)
+joblib.dump(bundle, "model_bundle.joblib", compress=4, protocol=4)
 
 size_mb = os.path.getsize("model_bundle.joblib") / 1e6
 print(f"Saved model_bundle.joblib ({size_mb:.1f} MB)")
@@ -236,11 +194,9 @@ fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13, 5.5))
 ax1.scatter(val_y, holdout_pred, alpha=0.35, s=18, color="#059669", label="Projects")
 diag = np.array((0.0, HOURS_CAP))
 ax1.plot(diag, diag, "--", color="black", lw=1.4, label="Perfect (y = x)")
-
 slope, intercept = np.polyfit(val_y, holdout_pred, 1)
 x_line = np.linspace(0.0, HOURS_CAP, 100)
 corr = float(pd.Series(val_y).corr(pd.Series(holdout_pred)))
-
 ax1.plot(
     x_line,
     slope * x_line + intercept,

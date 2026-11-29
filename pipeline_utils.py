@@ -9,14 +9,11 @@ from sklearn.ensemble import (
 )
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.impute import SimpleImputer
-from sklearn.model_selection import KFold
+from sklearn.linear_model import HuberRegressor, RidgeCV
+from sklearn.model_selection import KFold, StratifiedKFold
+from sklearn.neural_network import MLPRegressor
 from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import (
-    FunctionTransformer,
-    QuantileTransformer,
-    StandardScaler,
-    TargetEncoder,
-)
+from sklearn.preprocessing import QuantileTransformer, TargetEncoder
 from sklearn.svm import SVR
 
 try:
@@ -81,13 +78,12 @@ LOG1P_COLS = [
     "active_commit_days",
     "project_span_days",
     "num_commits",
-    "lines_added_total",
-    "lines_deleted_total",
     "real_lines_added",
     "non_spike_lines",
     "steady_work",
     "lines_of_code",
     "authentic_loc",
+    "num_source_files",
     "meaningful_commits",
     "total_doc_words",
     "asset_size_mb",
@@ -95,17 +91,8 @@ LOG1P_COLS = [
     "loc_per_commit",
 ]
 
-GROUP_MEDIAN_COLS = [
-    "lines_of_code",
-    "asset_size_mb",
-    "num_source_files",
-    "active_commit_days",
-    "steady_work",
-]
-
-
-def clip_std(x):
-    return np.clip(x, -4.0, 4.0)
+# Keep ff450fc's exact 2 stable group median columns (no noisy framework/language medians)
+GROUP_MEDIAN_COLS = ["lines_of_code", "asset_size_mb"]
 
 
 def rmsle_log(pred_log, y_log):
@@ -122,6 +109,7 @@ def add_domain_features(X):
             X[c] = X[c].map(m)
 
     feats = {}
+    feats["empty_cells"] = X.isna().sum(axis=1)
     feats["ship_polish"] = (
         X.get("url_is_live", 0).fillna(0)
         + X.get("has_custom_domain", 0).fillna(0)
@@ -133,9 +121,15 @@ def add_domain_features(X):
         + X.get("readme_has_install_instructions", 0).fillna(0)
         + X.get("has_license", 0).fillna(0)
     )
-    feats["empty_cells"] = X.isna().sum(axis=1)
 
     non_merge = (X["num_commits"] - X["num_merge_commits"].fillna(0)).clip(lower=0)
+    real_lines_added = X["lines_added_total"] * (1 - X["pct_code_in_first_commit"])
+    real_loc = X["lines_of_code"] * (1 - X["pct_code_in_first_commit"])
+    total_churn = (
+        X["lines_added_total"].fillna(0).clip(lower=0)
+        + X["lines_deleted_total"].fillna(0).clip(lower=0)
+    )
+
     feats["non_merge_commits"] = non_merge
     feats["steady_work"] = non_merge * X["median_lines_per_commit"]
     feats["commit_consistency"] = X["median_lines_per_commit"] / (
@@ -144,14 +138,6 @@ def add_domain_features(X):
     feats["idle_days"] = (X["project_span_days"] - X["active_commit_days"]).clip(lower=0)
     feats["commits_per_active_day"] = X["num_commits"] / (X["active_commit_days"] + 1)
     feats["active_span_ratio"] = X["active_commit_days"] / (X["project_span_days"] + 1)
-
-    real_lines_added = X["lines_added_total"] * (1 - X["pct_code_in_first_commit"])
-    real_loc = X["lines_of_code"] * (1 - X["pct_code_in_first_commit"])
-    total_churn = (
-        X["lines_added_total"].fillna(0).clip(lower=0)
-        + X["lines_deleted_total"].fillna(0).clip(lower=0)
-    )
-
     feats["real_lines_added"] = real_lines_added
     feats["non_spike_lines"] = (
         X["lines_added_total"] - X["max_lines_in_one_commit"]
@@ -170,9 +156,6 @@ def add_domain_features(X):
         real_lines_added.clip(lower=0)
     )
     feats["churn_effort"] = np.log1p(non_merge) * np.log1p(total_churn)
-    feats["rewrite_ratio"] = X["lines_deleted_total"].clip(lower=0) / (
-        X["lines_of_code"].clip(lower=0) + 1
-    )
 
     feats["total_doc_words"] = X["description_word_count"].fillna(0) + X[
         "readme_word_count"
@@ -241,9 +224,10 @@ def add_domain_features(X):
 
 
 class DualViewPipeline:
-    """ff450fc-anchored 3-view pipeline:
-    - Only stable project_category group medians (no brittle framework/language medians)
-    - Heavily smoothed 4-column TargetEncoder with proper unseen-category handling
+    """Produces 3 leak-free views per fold (true ff450fc design + unseen category fix):
+    - X_tree: pruned numeric + top one-hot dummies (filled) for ET
+    - X_hgb:  clean numeric + locked native category dtypes for HistGB / CatBoost
+    - X_qt:   clean numeric + 4-col target encodings for RidgeQT / MLPQT / SVRQT
     """
 
     def __init__(self, imp_threshold=0.0008):
@@ -280,7 +264,7 @@ class DualViewPipeline:
         cats_raw = X[CAT_COLS].fillna("missing").astype(str)
         try:
             te_cv = KFold(n_splits=5, shuffle=True, random_state=seed)
-            te = TargetEncoder(target_type="continuous", smooth=15.0, cv=te_cv)
+            te = TargetEncoder(target_type="continuous", smooth="auto", cv=te_cv)
             te_vals = te.fit_transform(cats_raw, y)
         except Exception:
             te = TargetEncoder(target_type="continuous", smooth="auto", cv=5)
@@ -292,7 +276,7 @@ class DualViewPipeline:
 
         X = pd.concat((X, pd.DataFrame(extra, index=X.index)), axis=1)
 
-        # Always include "missing" so unseen Live frameworks/languages never map to sorted(valid)[0]!
+        # Include "missing" so unseen Live categories never map to sorted(valid)[0]
         for c in CAT_COLS:
             all_cats = sorted(set(cats_raw[c].unique()) | {"missing"})
             self.cat_dtypes_[c] = pd.CategoricalDtype(categories=all_cats)
@@ -347,7 +331,7 @@ class DualViewPipeline:
                 extra[f"{col}_resid_cat_median"] = X[col] - mapped
 
         cats_raw = X[CAT_COLS].fillna("missing").astype(str)
-        # Pass raw strings to TargetEncoder first so unseen Live categories get global y mean
+        # Let TargetEncoder map unseen categories to global y mean (not sorted(valid)[0]!)
         te_vals = self.te_.transform(cats_raw)
         for idx, col_name in enumerate(self.te_cols_):
             extra[col_name] = te_vals[:, idx]
@@ -382,7 +366,6 @@ class DualViewPipeline:
 
 
 def get_fold_models(seed):
-    """100% requirements.txt-native models (scikit-learn + catboost ONLY)."""
     models = [
         (
             "ExtraTrees",
@@ -396,14 +379,20 @@ def get_fold_models(seed):
             ),
         ),
         (
-            "RandomForest",
-            "tree",
-            RandomForestRegressor(
-                n_estimators=220,
-                min_samples_leaf=3,
-                max_features=0.55,
-                n_jobs=2,
-                random_state=seed + 17,
+            "HistGB_Native",
+            "hgb",
+            HistGradientBoostingRegressor(
+                learning_rate=0.03,
+                max_iter=500,
+                max_leaf_nodes=31,
+                min_samples_leaf=24,
+                max_features=0.75,
+                l2_regularization=2.0,
+                categorical_features="from_dtype",
+                early_stopping=True,
+                validation_fraction=0.1,
+                n_iter_no_change=25,
+                random_state=seed,
             ),
         ),
         (
@@ -412,15 +401,62 @@ def get_fold_models(seed):
             HistGradientBoostingRegressor(
                 learning_rate=0.02,
                 max_iter=550,
-                max_leaf_nodes=45,
-                min_samples_leaf=16,
-                max_features=0.60,
-                l2_regularization=1.5,
+                max_leaf_nodes=47,
+                min_samples_leaf=15,
+                max_features=0.6,
+                l2_regularization=1.0,
                 categorical_features="from_dtype",
                 early_stopping=True,
                 validation_fraction=0.1,
                 n_iter_no_change=25,
                 random_state=seed + 77,
+            ),
+        ),
+        (
+            "RidgeQT",
+            "qt",
+            make_pipeline(
+                SimpleImputer(strategy="median", add_indicator=True),
+                QuantileTransformer(
+                    output_distribution="normal",
+                    n_quantiles=100,
+                    random_state=seed,
+                ),
+                RidgeCV(alphas=np.logspace(-1, 4, 25)),
+            ),
+        ),
+        (
+            "HuberQT",
+            "qt",
+            make_pipeline(
+                SimpleImputer(strategy="median", add_indicator=True),
+                QuantileTransformer(
+                    output_distribution="normal",
+                    n_quantiles=100,
+                    random_state=seed,
+                ),
+                HuberRegressor(alpha=25.0, max_iter=400),
+            ),
+        ),
+        (
+            "MLPQT",
+            "qt",
+            make_pipeline(
+                SimpleImputer(strategy="median", add_indicator=True),
+                QuantileTransformer(
+                    output_distribution="normal",
+                    n_quantiles=100,
+                    random_state=seed,
+                ),
+                MLPRegressor(
+                    hidden_layer_sizes=(48, 24),
+                    alpha=3.0,
+                    learning_rate_init=0.003,
+                    max_iter=150,
+                    early_stopping=True,
+                    n_iter_no_change=15,
+                    random_state=seed,
+                ),
             ),
         ),
         (
@@ -430,16 +466,13 @@ def get_fold_models(seed):
                 SimpleImputer(strategy="median", add_indicator=True),
                 QuantileTransformer(
                     output_distribution="normal",
-                    n_quantiles=120,
+                    n_quantiles=100,
                     random_state=seed,
                 ),
-                StandardScaler(),
-                FunctionTransformer(clip_std, validate=False),
-                SVR(kernel="rbf", C=2.2, epsilon=0.05),
+                SVR(kernel="rbf", C=1.5, epsilon=0.08),
             ),
         ),
     ]
-
     if HAS_CATBOOST:
         models.extend(
             (
@@ -447,10 +480,10 @@ def get_fold_models(seed):
                     "CatBoost",
                     "cboost",
                     CatBoostRegressor(
-                        iterations=900,
-                        learning_rate=0.032,
+                        iterations=850,
+                        learning_rate=0.035,
                         depth=6,
-                        l2_leaf_reg=5.5,
+                        l2_leaf_reg=5.0,
                         random_seed=seed,
                         thread_count=2,
                         verbose=0,
@@ -458,29 +491,17 @@ def get_fold_models(seed):
                     ),
                 ),
                 (
-                    "CatBoost_Depth7",
+                    "CatBoost_D5_Reg",
                     "cboost",
                     CatBoostRegressor(
-                        iterations=1100,
-                        learning_rate=0.028,
-                        depth=7,
-                        l2_leaf_reg=6.5,
-                        random_seed=seed + 33,
-                        thread_count=2,
-                        verbose=0,
-                        allow_writing_files=False,
-                    ),
-                ),
-                (
-                    "CatBoost_Huber",
-                    "cboost",
-                    CatBoostRegressor(
-                        loss_function="Huber:delta=1.0",
-                        iterations=950,
+                        iterations=900,
                         learning_rate=0.032,
-                        depth=6,
-                        l2_leaf_reg=5.5,
-                        random_seed=seed + 66,
+                        depth=5,
+                        l2_leaf_reg=7.5,
+                        bootstrap_type="Bernoulli",
+                        subsample=0.80,
+                        rsm=0.75,
+                        random_seed=seed + 33,
                         thread_count=2,
                         verbose=0,
                         allow_writing_files=False,
@@ -488,58 +509,29 @@ def get_fold_models(seed):
                 ),
             )
         )
-
-    models.append(
-        (
-            "HistGB_Poisson",
-            "hgb_poisson",
-            HistGradientBoostingRegressor(
-                loss="poisson",
-                learning_rate=0.025,
-                max_iter=550,
-                max_leaf_nodes=31,
-                min_samples_leaf=20,
-                l2_regularization=3.0,
-                categorical_features="from_dtype",
-                early_stopping=True,
-                validation_fraction=0.1,
-                n_iter_no_change=25,
-                random_state=seed + 111,
-            ),
-        )
-    )
     return models
 
 
-def learn_blend_weights(oof_log, y_log):
-    """L2-diversified convex blend: prevents any single model from dominating
-    so symmetric CatBoost, bagged forests, HistGB, and SVRQT share weight smoothly."""
-    _, n_models = oof_log.shape
-    best_w = np.full(n_models, 1.0 / n_models)
-
-    # Mild L2 diversity penalty encourages multi-family averaging for Live shift robustness
-    def loss_fn(w):
-        return rmsle_log(oof_log @ w, y_log) + 0.0008 * float(
-            np.sum((w - 1.0 / n_models) ** 2)
-        )
-
-    best_obj = loss_fn(best_w)
-    starts = list((best_w.copy(),))
+def _solve_slsqp(X_mat, y_vec):
+    _, n_models = X_mat.shape
+    w0 = np.full(n_models, 1.0 / n_models)
+    starts = list((w0,))
     try:
-        w_nnls, _ = nnls(oof_log, y_log)
+        w_nnls, _ = nnls(X_mat, y_vec)
         if w_nnls.sum() > 0:
             starts.append(w_nnls / w_nnls.sum())
     except Exception:
         pass
 
     cons = {"type": "eq", "fun": lambda w: w.sum() - 1.0}
-    bounds = [(0.0, 0.40)] * n_models  # Cap any single model at 40% for shift resilience
-    for w0 in starts:
-        w0_clipped = np.clip(w0, 0.0, 0.40)
-        w0_clipped /= w0_clipped.sum()
+    bounds = [(0.0, 1.0)] * n_models
+    best_w = w0.copy()
+    best_obj = rmsle_log(X_mat @ best_w, y_vec)
+
+    for s0 in starts:
         res = minimize(
-            loss_fn,
-            w0_clipped,
+            lambda w: rmsle_log(X_mat @ w, y_vec),
+            s0,
             method="SLSQP",
             bounds=bounds,
             constraints=(cons,),
@@ -549,10 +541,28 @@ def learn_blend_weights(oof_log, y_log):
             best_obj = res.fun
             best_w = res.x
 
-    best_w = np.where(best_w >= 0.015, best_w, 0.0)
+    best_w = np.clip(best_w, 0.0, 1.0)
+    return best_w / best_w.sum() if best_w.sum() > 0 else w0
+
+
+def learn_blend_weights(oof_log, y_log, n_boot=40):
+    """Bootstrap-bagged convex SLSQP: smooths weights across strong diverse models
+    while naturally assigning 0.0000 to weak models (no artificial caps)."""
+    n_rows, n_models = oof_log.shape
+    rng = np.random.RandomState(42)
+    w_accum = np.zeros(n_models, dtype=float)
+
+    # Full-sample SLSQP + 40 bootstrap resamples for out-of-sample stability
+    w_full = _solve_slsqp(oof_log, y_log)
+    for _ in range(n_boot):
+        idx = rng.randint(0, n_rows, size=n_rows)
+        w_accum += _solve_slsqp(oof_log[idx], y_log[idx]) / n_boot
+
+    best_w = 0.5 * w_full + 0.5 * w_accum
+    best_w = np.where(best_w >= 0.01, best_w, 0.0)
     if best_w.sum() > 0:
         best_w = best_w / best_w.sum()
     else:
-        best_w = np.full(n_models, 1.0 / n_models)
+        best_w = w_full
 
     return best_w, rmsle_log(oof_log @ best_w, y_log)

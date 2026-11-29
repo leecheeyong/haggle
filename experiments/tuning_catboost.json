@@ -1,0 +1,62 @@
+{
+  "model": "catboost",
+  "outer_fold": 0,
+  "best_inner_rmse_log": 0.6623260883092914,
+  "best_params": {},
+  "trials": [
+    {
+      "score": 0.6623260883092914,
+      "params": {}
+    },
+    {
+      "score": 0.6628773694409046,
+      "params": {
+        "iterations": 700,
+        "learning_rate": 0.025,
+        "depth": 6,
+        "l2_leaf_reg": 3.0,
+        "rsm": 0.85
+      }
+    },
+    {
+      "score": 0.6648789202060977,
+      "params": {
+        "iterations": 900,
+        "learning_rate": 0.035,
+        "depth": 6,
+        "l2_leaf_reg": 7.0,
+        "rsm": 0.7
+      }
+    },
+    {
+      "score": 0.666091043432045,
+      "params": {
+        "iterations": 900,
+        "learning_rate": 0.05,
+        "depth": 5,
+        "l2_leaf_reg": 7.0,
+        "rsm": 0.85
+      }
+    },
+    {
+      "score": 0.6670846646432663,
+      "params": {
+        "iterations": 900,
+        "learning_rate": 0.035,
+        "depth": 4,
+        "l2_leaf_reg": 3.0,
+        "rsm": 0.7
+      }
+    },
+    {
+      "score": 0.668365641426088,
+      "params": {
+        "iterations": 900,
+        "learning_rate": 0.035,
+        "depth": 4,
+        "l2_leaf_reg": 5.0,
+        "rsm": 1.0
+      }
+    }
+  ]
+}
