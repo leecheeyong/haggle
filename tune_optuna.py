@@ -47,10 +47,14 @@ BOOL_COLS = [
 ]
 
 BOOL_MAP = {
-    True: 1.0, False: 0.0,
-    "True": 1.0, "False": 0.0,
-    "true": 1.0, "false": 0.0,
-    1: 1.0, 0: 0.0,
+    True: 1.0,
+    False: 0.0,
+    "True": 1.0,
+    "False": 0.0,
+    "true": 1.0,
+    "false": 0.0,
+    1: 1.0,
+    0: 0.0,
 }
 
 ORDINAL_MAPS = {
@@ -182,7 +186,13 @@ def add_domain_features(X):
 
 def prepare_data(df, seed=1):
     """Prepare X_tree, X_hgb, X_qt views from raw dataframe."""
-    raw_cols = [c for c in df.columns if c not in EXCLUDED_COLS and not c.endswith("_hours") and not c.endswith("_bucket")]
+    raw_cols = [
+        c
+        for c in df.columns
+        if c not in EXCLUDED_COLS
+        and not c.endswith("_hours")
+        and not c.endswith("_bucket")
+    ]
     X = add_domain_features(df[raw_cols])
     y = df["hours_spent"].values
     log_y = np.log1p(y)
@@ -238,9 +248,7 @@ def prepare_data(df, seed=1):
     selector.fit(X_all.fillna(-1.0), log_y)
     imp = pd.Series(selector.feature_importances_, index=X_all.columns)
     tree_cols = [
-        c
-        for c in imp[imp >= 0.0008].index
-        if X_all[c].nunique(dropna=True) > 1
+        c for c in imp[imp >= 0.0008].index if X_all[c].nunique(dropna=True) > 1
     ]
     X_tree = X_all[tree_cols].fillna(-1.0)
 
@@ -332,16 +340,34 @@ def objective_kernelridge(trial, X_qt, log_y, y):
 
 def tune_model(model_name, X_tree, X_hgb, X_qt, log_y, y, n_trials=50):
     """Tune a specific model type."""
-    study = optuna.create_study(direction="minimize", sampler=optuna.samplers.TPESampler(seed=42))
+    study = optuna.create_study(
+        direction="minimize", sampler=optuna.samplers.TPESampler(seed=42)
+    )
 
     if model_name == "ExtraTrees":
-        study.optimize(lambda t: objective_extratrees(t, X_tree, log_y, y), n_trials=n_trials, timeout=600)
+        study.optimize(
+            lambda t: objective_extratrees(t, X_tree, log_y, y),
+            n_trials=n_trials,
+            timeout=600,
+        )
     elif model_name == "HistGB_Native":
-        study.optimize(lambda t: objective_histgb(t, X_hgb, log_y, y), n_trials=n_trials, timeout=600)
+        study.optimize(
+            lambda t: objective_histgb(t, X_hgb, log_y, y),
+            n_trials=n_trials,
+            timeout=600,
+        )
     elif model_name == "HistGB_Deep":
-        study.optimize(lambda t: objective_histgb(t, X_hgb, log_y, y), n_trials=n_trials, timeout=600)
+        study.optimize(
+            lambda t: objective_histgb(t, X_hgb, log_y, y),
+            n_trials=n_trials,
+            timeout=600,
+        )
     elif model_name == "KernelRidge":
-        study.optimize(lambda t: objective_kernelridge(t, X_qt, log_y, y), n_trials=n_trials, timeout=600)
+        study.optimize(
+            lambda t: objective_kernelridge(t, X_qt, log_y, y),
+            n_trials=n_trials,
+            timeout=600,
+        )
     else:
         raise ValueError(f"Unknown model: {model_name}")
 
@@ -354,7 +380,9 @@ def main():
     df = pd.read_csv("train.csv")
     X_tree, X_hgb, X_qt, log_y, y = prepare_data(df, seed=1)
 
-    print(f"Data prepared: X_tree={X_tree.shape}, X_hgb={X_hgb.shape}, X_qt={X_qt.shape}")
+    print(
+        f"Data prepared: X_tree={X_tree.shape}, X_hgb={X_hgb.shape}, X_qt={X_qt.shape}"
+    )
 
     models_to_tune = ["ExtraTrees", "HistGB_Native", "HistGB_Deep", "KernelRidge"]
     best_params = {}
@@ -364,12 +392,15 @@ def main():
         print(f"\n{'='*50}")
         print(f"Tuning {model_name}...")
         print(f"{'='*50}")
-        params, score = tune_model(model_name, X_tree, X_hgb, X_qt, log_y, y, n_trials=10)
+        params, score = tune_model(
+            model_name, X_tree, X_hgb, X_qt, log_y, y, n_trials=10
+        )
         best_params[model_name] = params
         best_scores[model_name] = score
 
         # Save intermediate results
         import json
+
         with open("optuna_best_params.json", "w") as f:
             json.dump(best_params, f, indent=2)
 
@@ -379,6 +410,7 @@ def main():
         print(f"  Params: {best_params[name]}")
 
     import json
+
     with open("optuna_best_params.json", "w") as f:
         json.dump(best_params, f, indent=2)
     print("\nSaved best params to optuna_best_params.json")

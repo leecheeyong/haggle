@@ -48,10 +48,14 @@ BOOL_COLS = [
 ]
 
 BOOL_MAP = {
-    True: 1.0, False: 0.0,
-    "True": 1.0, "False": 0.0,
-    "true": 1.0, "false": 0.0,
-    1: 1.0, 0: 0.0,
+    True: 1.0,
+    False: 0.0,
+    "True": 1.0,
+    "False": 0.0,
+    "true": 1.0,
+    "false": 0.0,
+    1: 1.0,
+    0: 0.0,
 }
 
 ORDINAL_MAPS = {
@@ -182,7 +186,13 @@ def add_domain_features(X):
 
 
 def prepare_data(df, seed=1):
-    raw_cols = [c for c in df.columns if c not in EXCLUDED_COLS and not c.endswith("_hours") and not c.endswith("_bucket")]
+    raw_cols = [
+        c
+        for c in df.columns
+        if c not in EXCLUDED_COLS
+        and not c.endswith("_hours")
+        and not c.endswith("_bucket")
+    ]
     X = add_domain_features(df[raw_cols])
     y = df["hours_spent"].values
     log_y = np.log1p(y)
@@ -238,9 +248,7 @@ def prepare_data(df, seed=1):
     selector.fit(X_all.fillna(-1.0), log_y)
     imp = pd.Series(selector.feature_importances_, index=X_all.columns)
     tree_cols = [
-        c
-        for c in imp[imp >= 0.0008].index
-        if X_all[c].nunique(dropna=True) > 1
+        c for c in imp[imp >= 0.0008].index if X_all[c].nunique(dropna=True) > 1
     ]
     X_tree = X_all[tree_cols].fillna(-1.0)
 
@@ -369,7 +377,11 @@ def get_models_tuned(seed):
                     n_quantiles=100,
                     random_state=seed,
                 ),
-                KernelRidge(kernel="laplacian", alpha=0.08200518402245831, gamma=0.00019634341572933326),
+                KernelRidge(
+                    kernel="laplacian",
+                    alpha=0.08200518402245831,
+                    gamma=0.00019634341572933326,
+                ),
             ),
         ),
     ]
@@ -415,13 +427,17 @@ def test_blending(oof_log, y, log_y, model_names, name):
 
     # Individual scores
     for m_idx, m_name in enumerate(model_names):
-        p = np.expm1(np.clip(oof_log[:, m_idx], log_y.min(), log_y.max())).clip(0, HOURS_CAP)
+        p = np.expm1(np.clip(oof_log[:, m_idx], log_y.min(), log_y.max())).clip(
+            0, HOURS_CAP
+        )
         rmsle = root_mean_squared_log_error(y, p)
         print(f"  {m_name}: {rmsle:.5f}")
 
     # 1. Equal weights
     w_eq = np.full(n_models, 1.0 / n_models)
-    p_eq = np.expm1(np.clip(oof_log @ w_eq, log_y.min(), log_y.max())).clip(0, HOURS_CAP)
+    p_eq = np.expm1(np.clip(oof_log @ w_eq, log_y.min(), log_y.max())).clip(
+        0, HOURS_CAP
+    )
     print(f"  Equal weights: {root_mean_squared_log_error(y, p_eq):.5f}")
 
     # 2. NNLS
@@ -429,8 +445,12 @@ def test_blending(oof_log, y, log_y, model_names, name):
         w_nnls, _ = nnls(oof_log, log_y)
         if w_nnls.sum() > 0:
             w_nnls = w_nnls / w_nnls.sum()
-            p_nnls = np.expm1(np.clip(oof_log @ w_nnls, log_y.min(), log_y.max())).clip(0, HOURS_CAP)
-            print(f"  NNLS: {root_mean_squared_log_error(y, p_nnls):.5f} | weights: {np.round(w_nnls, 4)}")
+            p_nnls = np.expm1(np.clip(oof_log @ w_nnls, log_y.min(), log_y.max())).clip(
+                0, HOURS_CAP
+            )
+            print(
+                f"  NNLS: {root_mean_squared_log_error(y, p_nnls):.5f} | weights: {np.round(w_nnls, 4)}"
+            )
     except Exception as e:
         print(f"  NNLS failed: {e}")
 
@@ -468,8 +488,12 @@ def test_blending(oof_log, y, log_y, model_names, name):
         return best_w / best_w.sum() if best_w.sum() > 0 else w0
 
     w_slsqp = _solve_slsqp(oof_log, log_y)
-    p_slsqp = np.expm1(np.clip(oof_log @ w_slsqp, log_y.min(), log_y.max())).clip(0, HOURS_CAP)
-    print(f"  SLSQP: {root_mean_squared_log_error(y, p_slsqp):.5f} | weights: {np.round(w_slsqp, 4)}")
+    p_slsqp = np.expm1(np.clip(oof_log @ w_slsqp, log_y.min(), log_y.max())).clip(
+        0, HOURS_CAP
+    )
+    print(
+        f"  SLSQP: {root_mean_squared_log_error(y, p_slsqp):.5f} | weights: {np.round(w_slsqp, 4)}"
+    )
 
     # 4. RidgeCV on OOF
     try:
@@ -479,8 +503,12 @@ def test_blending(oof_log, y, log_y, model_names, name):
         w_ridge = np.where(w_ridge < 0, 0, w_ridge)
         if w_ridge.sum() > 0:
             w_ridge = w_ridge / w_ridge.sum()
-        p_ridge = np.expm1(np.clip(oof_log @ w_ridge, log_y.min(), log_y.max())).clip(0, HOURS_CAP)
-        print(f"  RidgeCV: {root_mean_squared_log_error(y, p_ridge):.5f} | weights: {np.round(w_ridge, 4)}")
+        p_ridge = np.expm1(np.clip(oof_log @ w_ridge, log_y.min(), log_y.max())).clip(
+            0, HOURS_CAP
+        )
+        print(
+            f"  RidgeCV: {root_mean_squared_log_error(y, p_ridge):.5f} | weights: {np.round(w_ridge, 4)}"
+        )
     except Exception as e:
         print(f"  RidgeCV failed: {e}")
 
@@ -490,20 +518,40 @@ def test_blending(oof_log, y, log_y, model_names, name):
             # Select top N by individual score
             indiv_scores = []
             for m_idx, m_name in enumerate(model_names):
-                p = np.expm1(np.clip(oof_log[:, m_idx], log_y.min(), log_y.max())).clip(0, HOURS_CAP)
+                p = np.expm1(np.clip(oof_log[:, m_idx], log_y.min(), log_y.max())).clip(
+                    0, HOURS_CAP
+                )
                 indiv_scores.append((m_idx, root_mean_squared_log_error(y, p)))
             indiv_scores.sort(key=lambda x: x[1])
             top_idx = [idx for idx, _ in indiv_scores[:top_n]]
             w_top = np.zeros(n_models)
             w_top[top_idx] = 1.0 / top_n
-            p_top = np.expm1(np.clip(oof_log @ w_top, log_y.min(), log_y.max())).clip(0, HOURS_CAP)
+            p_top = np.expm1(np.clip(oof_log @ w_top, log_y.min(), log_y.max())).clip(
+                0, HOURS_CAP
+            )
             top_names = [model_names[i] for i in top_idx]
-            print(f"  Top-{top_n} equal ({top_names}): {root_mean_squared_log_error(y, p_top):.5f}")
+            print(
+                f"  Top-{top_n} equal ({top_names}): {root_mean_squared_log_error(y, p_top):.5f}"
+            )
 
     # 6. Best single model
-    best_idx = np.argmin([root_mean_squared_log_error(y, np.expm1(np.clip(oof_log[:, i], log_y.min(), log_y.max())).clip(0, HOURS_CAP)) for i in range(n_models)])
-    best_single = np.expm1(np.clip(oof_log[:, best_idx], log_y.min(), log_y.max())).clip(0, HOURS_CAP)
-    print(f"  Best single ({model_names[best_idx]}): {root_mean_squared_log_error(y, best_single):.5f}")
+    best_idx = np.argmin(
+        [
+            root_mean_squared_log_error(
+                y,
+                np.expm1(np.clip(oof_log[:, i], log_y.min(), log_y.max())).clip(
+                    0, HOURS_CAP
+                ),
+            )
+            for i in range(n_models)
+        ]
+    )
+    best_single = np.expm1(
+        np.clip(oof_log[:, best_idx], log_y.min(), log_y.max())
+    ).clip(0, HOURS_CAP)
+    print(
+        f"  Best single ({model_names[best_idx]}): {root_mean_squared_log_error(y, best_single):.5f}"
+    )
 
 
 def main():
@@ -512,16 +560,16 @@ def main():
     print(f"Data: X_tree={X_tree.shape}, X_hgb={X_hgb.shape}, X_qt={X_qt.shape}")
 
     # Test original models
-    print("\n\n" + "="*60)
+    print("\n\n" + "=" * 60)
     print("TESTING ORIGINAL MODELS")
-    print("="*60)
+    print("=" * 60)
     oof_orig, names_orig = run_cv(get_models_original, X_tree, X_hgb, X_qt, log_y, y)
     test_blending(oof_orig, y, log_y, names_orig, "Original Models")
 
     # Test tuned models
-    print("\n\n" + "="*60)
+    print("\n\n" + "=" * 60)
     print("TESTING TUNED MODELS")
-    print("="*60)
+    print("=" * 60)
     oof_tuned, names_tuned = run_cv(get_models_tuned, X_tree, X_hgb, X_qt, log_y, y)
     test_blending(oof_tuned, y, log_y, names_tuned, "Tuned Models")
 

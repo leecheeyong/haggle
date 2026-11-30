@@ -6,6 +6,7 @@ Rules enforced here:
 - Blend weights are cross-fitted: for each validation fold, weights are learned
   only on the other folds' OOF rows.
 """
+
 from __future__ import annotations
 
 import importlib.util
@@ -32,9 +33,7 @@ BIN_Q = 20
 
 def rmsle(y_true, y_pred):
     y_pred = np.clip(np.asarray(y_pred, dtype=float), 0.0, None)
-    return float(
-        np.sqrt(np.mean((np.log1p(y_true) - np.log1p(y_pred)) ** 2))
-    )
+    return float(np.sqrt(np.mean((np.log1p(y_true) - np.log1p(y_pred)) ** 2)))
 
 
 def load_train():

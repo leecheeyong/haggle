@@ -383,6 +383,7 @@ def learn_blend_weights(oof_log, y_log):
     w = np.full(n_models, 1.0 / n_models)
     return w, rmsle_log(oof_log @ w, y_log)
 
+
 BAG_COPIES = {"ExtraTrees": 2, "HistGB_Native": 5, "HistGB_Deep": 5}
 
 
@@ -475,5 +476,7 @@ def predict_bundle(bundle, test_df):
 
     pred_log = np.clip(preds @ weights, bundle["log_y_min"], bundle["log_y_max"])
     hours = np.expm1(pred_log).clip(bundle["hours_min"], HOURS_CAP)
-    hours = np.nan_to_num(hours, nan=bundle["hours_min"], posinf=HOURS_CAP, neginf=bundle["hours_min"])
+    hours = np.nan_to_num(
+        hours, nan=bundle["hours_min"], posinf=HOURS_CAP, neginf=bundle["hours_min"]
+    )
     return pd.DataFrame({"project_id": test_ids, "hours_spent": hours})

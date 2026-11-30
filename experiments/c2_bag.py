@@ -5,6 +5,7 @@ ExtraTrees and 1 for the deterministic KernelRidge. That is variance reduction
 at prediction time, so we can only measure it by actually refitting. Each member
 is wrapped so the ensemble still gives one equal vote per member.
 """
+
 from __future__ import annotations
 
 import numpy as np
