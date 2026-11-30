@@ -1,7 +1,7 @@
 import warnings
 import numpy as np
 import pandas as pd
-from sklearn.base import clone
+from scipy.optimize import minimize, nnls
 from sklearn.ensemble import (
     ExtraTreesRegressor,
     HistGradientBoostingRegressor,
@@ -190,7 +190,7 @@ def add_domain_features(X):
 class DualViewPipeline:
     """Produces 3 leak-free views per fold:
     - X_tree: pruned numeric + top one-hot dummies (filled) for RF / ET
-    - X_hgb:  clean numeric + locked native category dtypes for HistGB / CatBoost
+    - X_hgb:  clean numeric + locked native category dtypes for HistGB
     - X_qt:   clean numeric + target encodings for QT / SVR models
     """
 
@@ -235,10 +235,9 @@ class DualViewPipeline:
         self.te_ = te
 
         for c in CAT_COLS:
-            # Always include "missing" so unseen hidden-test categories map to
-            # a fitted fallback instead of the alphabetically first category.
-            cats_seen = set(cats[c].unique()) | {"missing"}
-            self.cat_dtypes_[c] = pd.CategoricalDtype(categories=sorted(cats_seen))
+            self.cat_dtypes_[c] = pd.CategoricalDtype(
+                categories=sorted(cats[c].unique())
+            )
 
         num_base = (
             X.drop(columns=CAT_COLS)
@@ -287,8 +286,6 @@ class DualViewPipeline:
                 X[f"{col}_resid_cat_median"] = X[col] - mapped
 
         cats = X[CAT_COLS].fillna("missing").astype(str)
-        # Map unseen test categories to "missing" (a fitted category) so
-        # TargetEncoder and categorical dtypes handle them cleanly.
         for c in CAT_COLS:
             valid = set(self.cat_dtypes_[c].categories)
             fallback = "missing" if "missing" in valid else sorted(valid)[0]
@@ -338,6 +335,7 @@ def get_fold_models(seed):
                 min_samples_leaf=24,
                 max_features=0.75,
                 l2_regularization=2.0,
+                categorical_features="from_dtype",
                 early_stopping=True,
                 validation_fraction=0.1,
                 n_iter_no_change=25,
@@ -354,6 +352,7 @@ def get_fold_models(seed):
                 min_samples_leaf=15,
                 max_features=0.6,
                 l2_regularization=1.0,
+                categorical_features="from_dtype",
                 early_stopping=True,
                 validation_fraction=0.1,
                 n_iter_no_change=25,
@@ -377,106 +376,57 @@ def get_fold_models(seed):
     return models
 
 
-def learn_blend_weights(oof_log, y_log):
-    """Equal weights: nothing is fitted to the OOF predictions."""
-    n_models = oof_log.shape[1]
-    w = np.full(n_models, 1.0 / n_models)
-    return w, rmsle_log(oof_log @ w, y_log)
+def _solve_slsqp(X_mat, y_vec):
+    _, n_models = X_mat.shape
+    w0 = np.full(n_models, 1.0 / n_models)
+    starts = list((w0,))
+    try:
+        w_nnls, _ = nnls(X_mat, y_vec)
+        if w_nnls.sum() > 0:
+            starts.append(w_nnls / w_nnls.sum())
+    except Exception:
+        pass
+
+    cons = {"type": "eq", "fun": lambda w: w.sum() - 1.0}
+    bounds = [(0.0, 1.0)] * n_models
+    best_w = w0.copy()
+    best_obj = rmsle_log(X_mat @ best_w, y_vec)
+
+    for s0 in starts:
+        res = minimize(
+            lambda w: rmsle_log(X_mat @ w, y_vec),
+            s0,
+            method="SLSQP",
+            bounds=bounds,
+            constraints=(cons,),
+            options={"maxiter": 500, "ftol": 1e-12},
+        )
+        if res.success and res.fun < best_obj:
+            best_obj = res.fun
+            best_w = res.x
+
+    best_w = np.clip(best_w, 0.0, 1.0)
+    return best_w / best_w.sum() if best_w.sum() > 0 else w0
 
 
-BAG_COPIES = {"ExtraTrees": 2, "HistGB_Native": 5, "HistGB_Deep": 5}
+def learn_blend_weights(oof_log, y_log, n_boot=40):
+    """Bootstrap-bagged convex SLSQP: smooths weights across strong diverse models
+    while naturally assigning 0.0000 to weak models (no artificial caps)."""
+    n_rows, n_models = oof_log.shape
+    rng = np.random.RandomState(42)
+    w_accum = np.zeros(n_models, dtype=float)
 
+    # Full-sample SLSQP + 40 bootstrap resamples for out-of-sample stability
+    w_full = _solve_slsqp(oof_log, y_log)
+    for _ in range(n_boot):
+        idx = rng.randint(0, n_rows, size=n_rows)
+        w_accum += _solve_slsqp(oof_log[idx], y_log[idx]) / n_boot
 
-def _bagged_copies(name, model):
-    """Copies of one member with distinct seeds, as measured in CV."""
-    n = BAG_COPIES.get(name, 1)
-    copies = []
-    for i in range(n):
-        m = clone(model)
-        if name == "ExtraTrees":
-            m.set_params(n_estimators=160)
-        params = m.get_params()
-        if params.get("random_state") is not None:
-            m.set_params(random_state=int(params["random_state"]) + 1009 * i)
-        copies.append(m)
-    return copies
+    best_w = 0.5 * w_full + 0.5 * w_accum
+    best_w = np.where(best_w >= 0.01, best_w, 0.0)
+    if best_w.sum() > 0:
+        best_w = best_w / best_w.sum()
+    else:
+        best_w = w_full
 
-
-def fit_bundle(train_df, seed=42):
-    """Fit the final equal-weight 4-model ensemble on all available rows.
-
-    Each member is seed-bagged (5 HistGB copies, 2 ExtraTrees, 1 KernelRidge)
-    and its copies are averaged at prediction time.
-    """
-    y = train_df["hours_spent"].values.astype(float)
-    log_y = np.log1p(y)
-    raw_cols = [
-        c
-        for c in train_df.columns
-        if c not in EXCLUDED_COLS
-        and not c.endswith("_hours")
-        and not c.endswith("_bucket")
-    ]
-    train_sub = train_df[raw_cols].copy()
-    pipe = DualViewPipeline(imp_threshold=0.0008)
-    Xtr_tree, Xtr_hgb, Xtr_qt = pipe.fit_transform(train_sub, log_y, seed=seed)
-
-    trained = []
-    for name, view_type, model in get_fold_models(seed):
-        copies = _bagged_copies(name, model)
-        for m in copies:
-            if view_type == "tree":
-                m.fit(Xtr_tree.to_numpy(), log_y)
-            elif view_type == "hgb":
-                m.fit(Xtr_hgb, log_y)
-            elif view_type == "cboost":
-                m.fit(Xtr_hgb, log_y, cat_features=CAT_COLS, verbose=False)
-            else:
-                m.fit(Xtr_qt.to_numpy(), log_y)
-        trained.append((name, view_type, copies))
-
-    return {
-        "trained": trained,
-        "pipe": pipe,
-        "model_names": [n for n, _, _ in trained],
-        "raw_cols": raw_cols,
-        "log_y_min": float(log_y.min()),
-        "log_y_max": float(log_y.max()),
-        "hours_min": float(y.min()),
-        "weights": np.full(len(trained), 1.0 / len(trained)),
-    }
-
-
-def predict_bundle(bundle, test_df):
-    """Predict with a fitted bundle; returns a DataFrame with project_id,hours_spent."""
-    pipe = bundle["pipe"]
-    trained = bundle["trained"]
-    weights = bundle["weights"]
-    raw_cols = bundle["raw_cols"]
-    test_ids = test_df["project_id"].copy()
-    # Keep the exact training column order; unseen extra columns are ignored.
-    test_sub = test_df.reindex(columns=raw_cols).copy()
-    Xte_tree, Xte_hgb, Xte_qt = pipe.transform(test_sub)
-
-    preds = np.zeros((len(test_sub), len(trained)))
-    for i, (name, view_type, fitted) in enumerate(trained):
-        # Bundles written before bagging stored a single model, not a list.
-        copies = fitted if isinstance(fitted, list) else [fitted]
-        acc = np.zeros(len(test_sub))
-        for model in copies:
-            if view_type == "tree":
-                acc += model.predict(Xte_tree.to_numpy())
-            elif view_type == "hgb":
-                acc += model.predict(Xte_hgb)
-            elif view_type == "cboost":
-                acc += model.predict(Xte_hgb)
-            else:
-                acc += model.predict(Xte_qt.to_numpy())
-        preds[:, i] = acc / len(copies)
-
-    pred_log = np.clip(preds @ weights, bundle["log_y_min"], bundle["log_y_max"])
-    hours = np.expm1(pred_log).clip(bundle["hours_min"], HOURS_CAP)
-    hours = np.nan_to_num(
-        hours, nan=bundle["hours_min"], posinf=HOURS_CAP, neginf=bundle["hours_min"]
-    )
-    return pd.DataFrame({"project_id": test_ids, "hours_spent": hours})
+    return best_w, rmsle_log(oof_log @ best_w, y_log)
