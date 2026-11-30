@@ -1,0 +1,28 @@
+{
+  "ExtraTrees": {
+    "n_estimators": 150,
+    "min_samples_leaf": 2,
+    "max_features": 0.6000000000000001
+  },
+  "HistGB_Native": {
+    "learning_rate": 0.011430983876313222,
+    "max_iter": 750,
+    "max_leaf_nodes": 45,
+    "min_samples_leaf": 40,
+    "max_features": 0.4,
+    "l2_regularization": 4.44475416669081
+  },
+  "HistGB_Deep": {
+    "learning_rate": 0.011430983876313222,
+    "max_iter": 750,
+    "max_leaf_nodes": 45,
+    "min_samples_leaf": 40,
+    "max_features": 0.4,
+    "l2_regularization": 4.44475416669081
+  },
+  "KernelRidge": {
+    "alpha": 0.08200518402245831,
+    "gamma": 0.00019634341572933326,
+    "kernel": "laplacian"
+  }
+}
