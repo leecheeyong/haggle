@@ -127,6 +127,13 @@ the two best were re-scored on all three seeds.
 | RandomForest on the dummy view | +0.00082 | — | — | — |
 | LightGBM as a fifth model | −0.00048 | — | — | — |
 | KNN as a fifth model | +0.00512 | — | — | — |
+| blank-share fill (0 instead of NaN) | +0.00101 | +0.00060 | +0.00052 | +0.00071 |
+| feature pruning to the top 50 | +0.00517 | — | — | — |
+| target encoding, 10-fold | +0.00029 | — | — | — |
+| target encoding, 5-fold, smooth 20 | +0.00059 | — | — | — |
+| bin-expectation model as a fifth | +0.00105 | — | — | — |
+| monotonic activity constraints | +0.00041 | — | — | — |
+| page load time (`load_time_ms`) as a feature | +0.00201 | — | — | — |
 
 Also rejected: cross-fitted isotonic and per-category recalibration (+0.003 to
 +0.004), learned or shrunk blend weights (+0.0002 to +0.0006), and a HistGB
@@ -176,22 +183,16 @@ is missing or incompatible.
 
 ## Version control state
 
-- The model code and bundle are commit `8fb00ec` (the live `0.7474` version),
-  with the `#` comments stripped from `predict.py`, `pipeline_utils.py` and
-  `train.py`. Stripping comments does not change behaviour: `predict.py`
-  produces byte-identical predictions before and after.
-- `HEAD` is `0a392a2`, the missing/unseen-fix version (live `0.7481`). The
-  working-tree changes are therefore a revert of that commit plus the comment
-  removal.
+- The model code and bundle are the live `0.7474` version, with the `#` comments
+  stripped from `predict.py`, `pipeline_utils.py` and `train.py`. Stripping
+  comments does not change behaviour: `predict.py` produces byte-identical
+  predictions before and after.
+- `HEAD` is `036f66d`, which contains that reverted, comment-stripped code and
+  bundle. The only uncommitted change is this README update.
 
-To restore the untouched `0.7474` files:
-
-```bash
-git checkout 8fb00ec -- predict.py pipeline_utils.py model_bundle.joblib results_graph.png
-```
-
-A copy of the `0.7474` bundle is also outside the repository at
-`/tmp/opencode/compare_7474_bundle.joblib`.
+The `0.7474` bundle also exists outside the repository at
+`/tmp/opencode/compare_7474_bundle.joblib`; its SHA-256 is
+`05f82d48a4fb8caf720f670220a7e67093d96481e3c2e55d9d72c2fede327383`.
 
 ## Files
 

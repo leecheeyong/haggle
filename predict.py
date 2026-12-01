@@ -1,15 +1,12 @@
 import numpy as np
 import pandas as pd
 import joblib
-import os
 
 from pipeline_utils import (
     DualViewPipeline,
     get_fold_models,
     EXCLUDED_COLS,
     HOURS_CAP,
-    CAT_COLS,
-    calibrate_predictions,
 )
 
 MODEL_PATH = "model_bundle.joblib"
@@ -66,7 +63,6 @@ def _fallback_predict(train_df, test_df, n_splits=5):
     best_w = np.full(n_models, 1.0 / n_models)
 
     pred_log = np.clip(test_log @ best_w, np.min(log_y), np.max(log_y))
-    pred_log = calibrate_predictions(pred_log, log_y, method="isotonic")
     preds = np.expm1(pred_log).clip(min_h, HOURS_CAP)
     preds = np.nan_to_num(preds, nan=min_h, posinf=HOURS_CAP, neginf=min_h)
     return pd.DataFrame({"project_id": test_ids, "hours_spent": preds})
@@ -104,9 +100,6 @@ def _predict_with_bundle(bundle, test_df):
         test_log[:, m_idx] = bag_preds / len(model_list)
 
     pred_log = np.clip(test_log @ weights, log_y_min, log_y_max)
-    # For test-time calibration, use identity mapping (no calibration data available)
-    # Linear calibration with dummy equal-length array acts as identity
-    pred_log = calibrate_predictions(pred_log, pred_log, method="linear")
     preds = np.expm1(pred_log).clip(hours_min, HOURS_CAP)
     preds = np.nan_to_num(preds, nan=hours_min, posinf=HOURS_CAP, neginf=hours_min)
     return pd.DataFrame({"project_id": test_ids, "hours_spent": preds})
