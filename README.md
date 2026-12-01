@@ -60,32 +60,6 @@ Each fold gets fresh feature engineering - no data leakage:
 | Holdout | 0.6384 |
 | Baseline (ff450fc) OOF | 0.6557 |
 
-## Files for Submission
-```
-/vercel/
-├── pipeline_utils.py    # Feature engineering + 3-view pipeline (compare version)
-├── train.py             # 10-fold Stratified CV + bagged retrain with SLSQP
-├── predict.py           # Dual-path: bundle + 5-fold fallback
-├── model_bundle.joblib  # Trained models (23.5 MB)
-├── train.csv            # Training data
-└── requirements.txt     # Dependencies
-```
-
-## Why This Works
-1. **Lean features** - Fewer features than original baseline, less overfitting
-2. **Learned blending** - SLSQP with bootstrap finds optimal convex weights
-3. **Diversity** - 4 different algorithms capture different patterns
-4. **Leak-proof** - Fresh pipeline per fold, no target leakage
-5. **Shift-robust** - Critical fixes handle unseen live categories gracefully
-6. **Compact** - 16 bagged models, fits in 30 MB limit
-
-## To Run
-```bash
-cd /vercel
-python train.py    # Retrain (takes ~4 min)
-python predict.py  # Generate predictions.csv
-```
-
 ## Key Changes from Baseline
 - Removed: CatBoost, MLP, SVR, Huber, RidgeQT (overfitting on train)
 - Removed: ship_polish, churn_effort, extra log features (noise)

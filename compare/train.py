@@ -29,7 +29,6 @@ raw_cols = [
 ]
 train_sub = df[raw_cols].copy()
 
-# ---------- 10-Fold CV OOF (same as before) for blend weights ----------
 N_SPLITS = 10
 SEED = 1
 kf = KFold(n_splits=N_SPLITS, shuffle=True, random_state=SEED)
@@ -81,7 +80,6 @@ print(f"\nBlend weights: {np.round(weights, 4)}")
 print(f"10-Fold OOF Blended RMSLE: {oof_rmsle:.5f}")
 print(f"Finished CV in {time.time() - t0:.1f} seconds!")
 
-# Holdout sanity check (random_state=1)
 from sklearn.model_selection import train_test_split
 
 holdout_df, val_df, holdout_y, val_y = train_test_split(
@@ -115,26 +113,19 @@ holdout_rmsle = root_mean_squared_log_error(val_y, holdout_pred)
 holdout_mae = mean_absolute_error(val_y, holdout_pred)
 print(f"Holdout (random_state=1) RMSLE: {holdout_rmsle:.5f} | MAE: {holdout_mae:.2f}")
 
-# ---------- Bagged retrain on 100% of train.csv ----------
 print("\nRetraining bagged models on 100% of train.csv for saved bundle...")
 pipe = DualViewPipeline(imp_threshold=0.0008)
 Xtr_tree, Xtr_hgb, Xtr_qt = pipe.fit_transform(train_sub, log_y, seed=1)
 
-# Bagged retrain on 100% of train.csv.
-# Fit ONE pipeline on 100% of train_sub so all bagged models share identical
-# columns/category dtypes, then bag fresh model instances (no copy.copy on
-# Pipelines, which would overwrite folds in-place).
 print("\nRetraining bagged models on 100% of train.csv for saved bundle...")
 pipe = DualViewPipeline(imp_threshold=0.0008)
 Xtr_tree, Xtr_hgb, Xtr_qt = pipe.fit_transform(train_sub, log_y, seed=1)
 
-# Bag seeds: 5 diverse seeds for compact models, 2 seeds for ExtraTrees.
 BAG_SEEDS = [101, 202, 303, 404, 505]
 ET_SEEDS = [101, 202]
 
 trained = {}
 for m_idx, (name, view_type, base_model) in enumerate(get_fold_models(SEED)):
-    # Skip zero-weight models — they don't contribute to the blend.
     if weights[m_idx] < 1e-6:
         trained[name] = []
         print(f"  {name:<14} -> 0 models (zero weight)")
@@ -158,8 +149,6 @@ for m_idx, (name, view_type, base_model) in enumerate(get_fold_models(SEED)):
             m.fit(Xtr_tree.to_numpy(), log_y)
             model_list.append(("tree", m))
     else:
-        # Fresh model instance per seed on the same 100% fit pipe views.
-        # KernelRidge is deterministic, so extra copies would be identical.
         for b_seed in BAG_SEEDS[:1] if name == "KernelRidge" else BAG_SEEDS:
             m = get_fold_models(b_seed)[m_idx][2]
             if view_type == "tree":
@@ -194,7 +183,6 @@ import os
 size_mb = os.path.getsize("model_bundle.joblib") / 1e6
 print(f"Saved model_bundle.joblib ({size_mb:.1f} MB)")
 
-# --- 2-Panel results_graph.png ---
 import matplotlib.pyplot as plt
 
 fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13, 5.5))

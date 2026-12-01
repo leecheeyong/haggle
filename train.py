@@ -29,7 +29,6 @@ raw_cols = [
 ]
 train_sub = df[raw_cols].copy()
 
-# ---------- 10-Fold Stratified CV OOF for blend weights ----------
 N_SPLITS = 10
 SEED = 1
 y_bins = pd.qcut(log_y, q=20, labels=False, duplicates="drop")
@@ -86,7 +85,6 @@ for name, w in zip(model_names, weights):
 print(f"\n10-Fold OOF Blended RMSLE: {oof_rmsle:.5f}")
 print(f"Finished CV in {time.time() - t0:.1f} seconds!")
 
-# ---------- Holdout sanity check (random_state=1) ----------
 holdout_df, val_df, holdout_y, val_y = train_test_split(
     train_sub, y, test_size=0.2, random_state=SEED
 )
@@ -118,15 +116,12 @@ holdout_rmsle = root_mean_squared_log_error(val_y, holdout_pred)
 holdout_mae = mean_absolute_error(val_y, holdout_pred)
 print(f"Holdout (random_state=1) RMSLE: {holdout_rmsle:.5f} | MAE: {holdout_mae:.2f}")
 
-# ---------- Bagged retrain on 100% of train.csv (exact ff450fc seeds) ----------
 print("\nRetraining bagged models on 100% of train.csv for saved bundle...")
 pipe = DualViewPipeline(imp_threshold=0.0008)
 Xtr_tree, Xtr_hgb, Xtr_qt = pipe.fit_transform(train_sub, log_y, seed=1)
 
-# Use fewer bag seeds for low-weight models to keep bundle < 30 MB
 BAG_SEEDS = (101, 202, 303, 404, 505)
-ET_SEEDS = (101,)  # Only 1 bag for ExtraTrees (large models)
-# Models with weight < 0.05 get fewer bags
+ET_SEEDS = (101,)
 MIN_BAG_WEIGHT = 0.05
 MIN_BAG_SEEDS = 3
 
@@ -137,9 +132,10 @@ for m_idx, (name, view_type, _) in enumerate(get_fold_models(SEED)):
         print(f"  {name:<16} -> 0 models (zero weight)")
         continue
 
-    # Determine number of bags based on weight
     n_bags = len(BAG_SEEDS) if weights[m_idx] >= MIN_BAG_WEIGHT else MIN_BAG_SEEDS
-    bag_seeds = BAG_SEEDS if weights[m_idx] >= MIN_BAG_WEIGHT else BAG_SEEDS[:MIN_BAG_SEEDS]
+    bag_seeds = (
+        BAG_SEEDS if weights[m_idx] >= MIN_BAG_WEIGHT else BAG_SEEDS[:MIN_BAG_SEEDS]
+    )
     if name == "ExtraTrees":
         bag_seeds = ET_SEEDS
 
@@ -147,7 +143,7 @@ for m_idx, (name, view_type, _) in enumerate(get_fold_models(SEED)):
     if name == "ExtraTrees":
         for s in ET_SEEDS:
             m = ExtraTreesRegressor(
-                n_estimators=120,  # Reduced from 160 to save space
+                n_estimators=120,
                 min_samples_leaf=2,
                 max_features=0.65,
                 n_jobs=2,
@@ -172,7 +168,9 @@ for m_idx, (name, view_type, _) in enumerate(get_fold_models(SEED)):
                 model_list.append(("qt", m))
 
     trained[name] = model_list
-    print(f"  {name:<16} -> {len(model_list)} bagged models (weight={weights[m_idx]:.4f})")
+    print(
+        f"  {name:<16} -> {len(model_list)} bagged models (weight={weights[m_idx]:.4f})"
+    )
 
 bundle = {
     "trained": trained,
@@ -189,7 +187,6 @@ joblib.dump(bundle, "model_bundle.joblib", compress=4, protocol=4)
 size_mb = os.path.getsize("model_bundle.joblib") / 1e6
 print(f"Saved model_bundle.joblib ({size_mb:.1f} MB)")
 
-# ---------- 2-Panel results_graph.png ----------
 fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13, 5.5))
 ax1.scatter(val_y, holdout_pred, alpha=0.35, s=18, color="#059669", label="Projects")
 diag = np.array((0.0, HOURS_CAP))

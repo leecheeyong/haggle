@@ -71,7 +71,6 @@ def _fallback_predict(train_df, test_df, n_splits=5):
                 oof_log[va_idx, m_idx] = model.predict(Xva_qt.to_numpy())
                 test_log[:, m_idx] += model.predict(Xte_qt.to_numpy()) / n_splits
 
-    # equal-weight blend, same as train.py
     best_w = np.full(n_models, 1.0 / n_models)
 
     pred_log = np.clip(test_log @ best_w, np.min(log_y), np.max(log_y))
@@ -98,11 +97,9 @@ def _predict_with_bundle(bundle, test_df):
     test_log = np.zeros((len(test_sub), n_models))
 
     for m_idx, name in enumerate(model_names):
-        # Skip zero-weight models — they don't affect the blend.
         if weights[m_idx] == 0.0 or not trained.get(name):
             continue
         model_list = trained[name]
-        # Average bagged predictions per model type (variance reduction).
         bag_preds = np.zeros(len(test_sub))
         for view_type, mdl in model_list:
             if view_type == "tree":
@@ -129,7 +126,6 @@ def main():
         print("Loaded model_bundle.joblib")
         out = _predict_with_bundle(bundle, test_df)
     except Exception:
-        # Cross-version pickle mismatch or missing file: fall back to training.
         print("Fallback: training from train.csv")
         train_df = pd.read_csv("train.csv")
         out = _fallback_predict(train_df, test_df, n_splits=5)

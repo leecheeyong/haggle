@@ -84,6 +84,61 @@ Averaging two independent full fits with different pipeline and model seeds
 improved the fixed-split mean by about **0.00065**, also below the 0.001 bar, so
 it was not shipped.
 
+### Optuna hyperparameter search
+
+An Optuna study per model (TPE, 25 trials each) tuned both HistGB models against
+the first five folds of seed 11. The search found clear gains there:
+
+| model | search baseline | tuned | delta |
+|---|---:|---:|---:|
+| HistGB_Native | 0.66197 | 0.66006 | −0.00191 |
+| HistGB_Deep | 0.66197 | 0.66121 | −0.00076 |
+
+Re-scored on the full 10-fold protocol, the gains did not transfer:
+
+| seed | base | both tuned | delta |
+|---|---:|---:|---:|
+| 11 | 0.65350 | 0.65259 | −0.00092 |
+| 22 | 0.65056 | 0.65080 | +0.00024 |
+| 33 | 0.65187 | 0.65214 | +0.00028 |
+| mean | 0.65198 | 0.65184 | −0.00013 |
+
+The tuned pair improved only the seed and folds it was selected on, so it failed
+the all-three-seeds gate and was not shipped. This is the clearest example here
+of why the same splits are used for every experiment but never for selecting
+hyperparameters twice: with ~3,800 training rows, a 0.0019 search-set gain shrank
+to 0.0001 out of sample.
+
+### Searching for a better OOF CV
+
+The live score is noisy (about 0.02 on 500 rows), so I also searched for changes
+that improve the fixed-split OOF CV directly. Each idea was screened on seed 11;
+the two best were re-scored on all three seeds.
+
+| change | seed 11 Δ | seed 22 Δ | seed 33 Δ | mean Δ |
+|---|---:|---:|---:|---:|
+| extra log1p features | −0.00072 | +0.00023 | −0.00050 | −0.00033 |
+| category/language interaction encodings | −0.00083 | +0.00076 | −0.00020 | −0.00009 |
+| multiplicative interactions | +0.00093 | — | — | — |
+| per-day rate features | +0.00022 | — | — | — |
+| category-relative medians | −0.00009 | — | — | — |
+| CatBoost as a fifth model | +0.00037 | — | — | — |
+| HistGB on the dummy view | +0.00081 | — | — | — |
+| RandomForest on the dummy view | +0.00082 | — | — | — |
+| LightGBM as a fifth model | −0.00048 | — | — | — |
+| KNN as a fifth model | +0.00512 | — | — | — |
+
+Also rejected: cross-fitted isotonic and per-category recalibration (+0.003 to
++0.004), learned or shrunk blend weights (+0.0002 to +0.0006), and a HistGB
+stacker on model predictions plus project features (+0.02, severe overfit).
+
+Each seed-11 winner improved on at most one of the other two seeds and lost on
+the other. With 3,825 training rows and this feature set, differences below
+~0.001 are not reproducible, so the model was left unchanged. The honest
+conclusion is that the current ensemble is at its ceiling for these 73 columns;
+further gains would need new information, not another transformation of the same
+data.
+
 ## What the numbers look like
 
 | check | score |
@@ -121,12 +176,15 @@ is missing or incompatible.
 
 ## Version control state
 
-- The current working tree matches commit `8fb00ec` for `predict.py`,
-  `pipeline_utils.py`, `model_bundle.joblib` and `results_graph.png`.
+- The model code and bundle are commit `8fb00ec` (the live `0.7474` version),
+  with the `#` comments stripped from `predict.py`, `pipeline_utils.py` and
+  `train.py`. Stripping comments does not change behaviour: `predict.py`
+  produces byte-identical predictions before and after.
 - `HEAD` is `0a392a2`, the missing/unseen-fix version (live `0.7481`). The
-  working-tree changes are therefore a revert of that commit.
+  working-tree changes are therefore a revert of that commit plus the comment
+  removal.
 
-To restore this exact version from scratch:
+To restore the untouched `0.7474` files:
 
 ```bash
 git checkout 8fb00ec -- predict.py pipeline_utils.py model_bundle.joblib results_graph.png

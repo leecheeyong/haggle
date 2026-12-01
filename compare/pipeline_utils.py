@@ -128,7 +128,6 @@ def add_domain_features(X):
         "pct_commits_late_night"
     ].fillna(0)
 
-    # Clone / template / AI discounts
     X["authentic_loc"] = (
         X["real_loc"]
         * (1 - 0.5 * X["is_clone_or_tutorial"].fillna(0))
@@ -136,7 +135,6 @@ def add_domain_features(X):
     )
     X["ai_loc_ratio"] = X["mentions_ai_api"].fillna(0) * X["real_loc"]
 
-    # Repo architecture / refactoring signals
     X["del_add_ratio"] = X["lines_deleted_total"] / (X["lines_added_total"] + 1)
     X["loc_per_source_file"] = X["lines_of_code"] / (X["num_source_files"] + 1)
     X["commits_per_source_file"] = X["num_commits"] / (X["num_source_files"] + 1)
@@ -147,7 +145,6 @@ def add_domain_features(X):
     X["forks_per_commit"] = X["forks"] / (X["num_commits"] + 1)
     X["commit_authors_per_commit"] = X["num_commit_authors"] / (X["num_commits"] + 1)
 
-    # Game / custom art effort
     X["game_asset_effort"] = X["uses_game_engine"].fillna(0) * np.log1p(
         X["asset_size_mb"].clip(lower=0)
     )
@@ -167,7 +164,6 @@ def add_domain_features(X):
         X["asset_size_mb"].clip(lower=0)
     )
 
-    # Unused continuous signals
     X["log_deps"] = np.log1p(X["num_dependencies"].clip(lower=0))
     X["log_pages"] = np.log1p(X["page_weight_kb"].clip(lower=0))
     X["log_desc_words"] = np.log1p(X["description_word_count"].clip(lower=0))
@@ -285,8 +281,6 @@ class DualViewPipeline:
                 X[f"{col}_resid_cat_median"] = X[col] - mapped
 
         cats = X[CAT_COLS].fillna("missing").astype(str)
-        # Map unseen test categories to "missing" (a fitted category) so
-        # TargetEncoder and categorical dtypes handle them cleanly.
         for c in CAT_COLS:
             valid = set(self.cat_dtypes_[c].categories)
             fallback = "missing" if "missing" in valid else sorted(valid)[0]
