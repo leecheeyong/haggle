@@ -66,3 +66,22 @@ Each fold gets fresh feature engineering - no data leakage:
 - Kept: add_indicator for KernelRidge (critical for live score)
 - Changed: Equal weights → SLSQP learned weights
 - Changed: KFold → StratifiedKFold (better target distribution per fold)
+
+## How to run
+
+The folder expects `train.csv` and `test.csv` in the working directory; the
+grader supplies them. Dependencies:
+
+```bash
+pip install numpy pandas scipy scikit-learn joblib matplotlib
+```
+
+Train and predict:
+
+```bash
+python train.py     # cross-validation, then retrain and save model_bundle.joblib
+python predict.py   # reads test.csv, writes predictions.csv
+```
+
+`predict.py` loads the saved bundle and falls back to retraining if the bundle
+is missing or incompatible.
