@@ -9,6 +9,7 @@ from pipeline_utils import (
     EXCLUDED_COLS,
     HOURS_CAP,
     CAT_COLS,
+    calibrate_predictions,
 )
 
 MODEL_PATH = "model_bundle.joblib"
@@ -57,10 +58,6 @@ def _fallback_predict(train_df, test_df, n_splits=5):
                 model.fit(Xtr_hgb, y_tr)
                 oof_log[va_idx, m_idx] = model.predict(Xva_hgb)
                 test_log[:, m_idx] += model.predict(Xte_hgb) / n_splits
-            elif view_type == "cboost":
-                model.fit(Xtr_hgb, y_tr, cat_features=CAT_COLS, verbose=False)
-                oof_log[va_idx, m_idx] = model.predict(Xva_hgb)
-                test_log[:, m_idx] += model.predict(Xte_hgb) / n_splits
             else:
                 model.fit(Xtr_qt.to_numpy(), y_tr)
                 oof_log[va_idx, m_idx] = model.predict(Xva_qt.to_numpy())
@@ -69,6 +66,7 @@ def _fallback_predict(train_df, test_df, n_splits=5):
     best_w = np.full(n_models, 1.0 / n_models)
 
     pred_log = np.clip(test_log @ best_w, np.min(log_y), np.max(log_y))
+    pred_log = calibrate_predictions(pred_log, log_y, method="isotonic")
     preds = np.expm1(pred_log).clip(min_h, HOURS_CAP)
     preds = np.nan_to_num(preds, nan=min_h, posinf=HOURS_CAP, neginf=min_h)
     return pd.DataFrame({"project_id": test_ids, "hours_spent": preds})
@@ -101,13 +99,14 @@ def _predict_with_bundle(bundle, test_df):
                 bag_preds += mdl.predict(Xte_tree.to_numpy())
             elif view_type == "hgb":
                 bag_preds += mdl.predict(Xte_hgb)
-            elif view_type == "cboost":
-                bag_preds += mdl.predict(Xte_hgb)
             else:
                 bag_preds += mdl.predict(Xte_qt.to_numpy())
         test_log[:, m_idx] = bag_preds / len(model_list)
 
     pred_log = np.clip(test_log @ weights, log_y_min, log_y_max)
+    # For test-time calibration, use identity mapping (no calibration data available)
+    # Linear calibration with dummy equal-length array acts as identity
+    pred_log = calibrate_predictions(pred_log, pred_log, method="linear")
     preds = np.expm1(pred_log).clip(hours_min, HOURS_CAP)
     preds = np.nan_to_num(preds, nan=hours_min, posinf=HOURS_CAP, neginf=hours_min)
     return pd.DataFrame({"project_id": test_ids, "hours_spent": preds})

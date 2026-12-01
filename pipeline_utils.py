@@ -6,13 +6,16 @@ from sklearn.ensemble import (
     ExtraTreesRegressor,
     HistGradientBoostingRegressor,
     RandomForestRegressor,
+    RandomForestClassifier,
 )
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.impute import SimpleImputer
 from sklearn.kernel_ridge import KernelRidge
-from sklearn.model_selection import KFold
+from sklearn.linear_model import QuantileRegressor
+from sklearn.model_selection import KFold, StratifiedKFold
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import QuantileTransformer, TargetEncoder
+from sklearn.metrics import root_mean_squared_log_error, roc_auc_score
 
 warnings.filterwarnings("ignore", category=ConvergenceWarning)
 
@@ -46,14 +49,10 @@ BOOL_COLS = [
 ]
 
 BOOL_MAP = {
-    True: 1.0,
-    False: 0.0,
-    "True": 1.0,
-    "False": 0.0,
-    "true": 1.0,
-    "false": 0.0,
-    1: 1.0,
-    0: 0.0,
+    True: 1.0, False: 0.0,
+    "True": 1.0, "False": 0.0,
+    "true": 1.0, "false": 0.0,
+    1: 1.0, 0: 0.0,
 }
 
 ORDINAL_MAPS = {
@@ -183,6 +182,30 @@ def add_domain_features(X):
     return X.replace([np.inf, -np.inf], np.nan)
 
 
+def compute_adversarial_weights(X, y, seed=1):
+    """Compute adversarial weights: lower hours = more live-like = higher weight."""
+    y = np.asarray(y)
+    live_threshold = np.percentile(y, 30)
+    is_live_like = (y <= live_threshold).astype(int)
+
+    X_adv = X.copy()
+    for c in CAT_COLS:
+        if c in X_adv.columns:
+            X_adv[c] = X_adv[c].astype('category').cat.codes
+    X_adv = X_adv.apply(pd.to_numeric, errors='coerce').fillna(-1)
+
+    clf = RandomForestClassifier(n_estimators=100, max_depth=5, random_state=seed, n_jobs=2)
+    kf = StratifiedKFold(n_splits=5, shuffle=True, random_state=seed)
+    adv_weights = np.zeros(len(y))
+
+    for tr_idx, va_idx in kf.split(X_adv, is_live_like):
+        clf.fit(X_adv.iloc[tr_idx], is_live_like[tr_idx])
+        adv_weights[va_idx] = clf.predict_proba(X_adv.iloc[va_idx])[:, 1]
+
+    adv_weights = 0.3 + 0.7 * adv_weights
+    return adv_weights
+
+
 class DualViewPipeline:
     def __init__(self, imp_threshold=0.0008):
         self.imp_threshold = imp_threshold
@@ -194,13 +217,17 @@ class DualViewPipeline:
         self.dummy_cols_ = []
         self.num_cols_ = []
         self.tree_cols_ = []
+        self.adv_weights_ = None
 
     def _raw_cols(self, df):
         return [c for c in df.columns if c not in EXCLUDED_COLS]
 
-    def fit_transform(self, df, y, seed=1):
+    def fit_transform(self, df, y, seed=1, use_adv_weights=True):
         X = add_domain_features(df[self._raw_cols(df)])
         y = np.asarray(y, dtype=float)
+
+        if use_adv_weights:
+            self.adv_weights_ = compute_adversarial_weights(X, y, seed=seed)
 
         if "project_category" in X.columns:
             for col in GROUP_MEDIAN_COLS:
@@ -251,7 +278,10 @@ class DualViewPipeline:
         selector = RandomForestRegressor(
             n_estimators=80, min_samples_leaf=3, n_jobs=2, random_state=seed
         )
-        selector.fit(X_all.fillna(-1.0), y)
+        if self.adv_weights_ is not None:
+            selector.fit(X_all.fillna(-1.0), y, sample_weight=self.adv_weights_)
+        else:
+            selector.fit(X_all.fillna(-1.0), y)
         imp = pd.Series(selector.feature_importances_, index=X_all.columns)
         self.tree_cols_ = [
             c
@@ -308,7 +338,7 @@ def get_fold_models(seed):
             "ExtraTrees",
             "tree",
             ExtraTreesRegressor(
-                n_estimators=250,
+                n_estimators=300,
                 min_samples_leaf=2,
                 max_features=0.65,
                 n_jobs=2,
@@ -319,16 +349,16 @@ def get_fold_models(seed):
             "HistGB_Native",
             "hgb",
             HistGradientBoostingRegressor(
-                learning_rate=0.03,
-                max_iter=500,
-                max_leaf_nodes=31,
-                min_samples_leaf=24,
-                max_features=0.75,
-                l2_regularization=2.0,
+                learning_rate=0.025,
+                max_iter=600,
+                max_leaf_nodes=35,
+                min_samples_leaf=20,
+                max_features=0.7,
+                l2_regularization=2.5,
                 categorical_features="from_dtype",
                 early_stopping=True,
                 validation_fraction=0.1,
-                n_iter_no_change=25,
+                n_iter_no_change=30,
                 random_state=seed,
             ),
         ),
@@ -336,16 +366,16 @@ def get_fold_models(seed):
             "HistGB_Deep",
             "hgb",
             HistGradientBoostingRegressor(
-                learning_rate=0.02,
-                max_iter=550,
-                max_leaf_nodes=47,
-                min_samples_leaf=15,
-                max_features=0.6,
-                l2_regularization=1.0,
+                learning_rate=0.015,
+                max_iter=700,
+                max_leaf_nodes=50,
+                min_samples_leaf=12,
+                max_features=0.55,
+                l2_regularization=1.5,
                 categorical_features="from_dtype",
                 early_stopping=True,
                 validation_fraction=0.1,
-                n_iter_no_change=25,
+                n_iter_no_change=30,
                 random_state=seed + 77,
             ),
         ),
@@ -362,16 +392,33 @@ def get_fold_models(seed):
                 KernelRidge(kernel="laplacian", alpha=0.5, gamma=0.004),
             ),
         ),
+        (
+            "QuantileReg",
+            "qt",
+            make_pipeline(
+                SimpleImputer(strategy="median", add_indicator=True),
+                QuantileTransformer(
+                    output_distribution="normal",
+                    n_quantiles=100,
+                    random_state=seed,
+                ),
+                QuantileRegressor(quantile=0.5, alpha=1.0, solver="highs"),
+            ),
+        ),
     ]
     return models
 
 
-def _solve_slsqp(X_mat, y_vec):
+def _solve_slsqp(X_mat, y_vec, sample_weight=None):
     _, n_models = X_mat.shape
     w0 = np.full(n_models, 1.0 / n_models)
     starts = list((w0,))
     try:
-        w_nnls, _ = nnls(X_mat, y_vec)
+        if sample_weight is not None:
+            sw = np.sqrt(sample_weight)
+            w_nnls, _ = nnls(X_mat * sw[:, None], y_vec * sw)
+        else:
+            w_nnls, _ = nnls(X_mat, y_vec)
         if w_nnls.sum() > 0:
             starts.append(w_nnls / w_nnls.sum())
     except Exception:
@@ -399,15 +446,15 @@ def _solve_slsqp(X_mat, y_vec):
     return best_w / best_w.sum() if best_w.sum() > 0 else w0
 
 
-def learn_blend_weights(oof_log, y_log, n_boot=40):
+def learn_blend_weights(oof_log, y_log, adv_weights=None, n_boot=40):
     n_rows, n_models = oof_log.shape
     rng = np.random.RandomState(42)
     w_accum = np.zeros(n_models, dtype=float)
 
-    w_full = _solve_slsqp(oof_log, y_log)
+    w_full = _solve_slsqp(oof_log, y_log, sample_weight=adv_weights)
     for _ in range(n_boot):
         idx = rng.randint(0, n_rows, size=n_rows)
-        w_accum += _solve_slsqp(oof_log[idx], y_log[idx]) / n_boot
+        w_accum += _solve_slsqp(oof_log[idx], y_log[idx], sample_weight=adv_weights[idx] if adv_weights is not None else None) / n_boot
 
     best_w = 0.5 * w_full + 0.5 * w_accum
     best_w = np.where(best_w >= 0.01, best_w, 0.0)
@@ -417,3 +464,19 @@ def learn_blend_weights(oof_log, y_log, n_boot=40):
         best_w = w_full
 
     return best_w, rmsle_log(oof_log @ best_w, y_log)
+
+
+def calibrate_predictions(pred_log, y_log, method="isotonic"):
+    """Calibrate log-space predictions to reduce systematic bias."""
+    from sklearn.isotonic import IsotonicRegression
+    from sklearn.linear_model import LinearRegression
+
+    if method == "isotonic":
+        cal = IsotonicRegression(out_of_bounds="clip")
+        cal.fit(pred_log, y_log)
+        return cal.predict(pred_log)
+    elif method == "linear":
+        lr = LinearRegression()
+        lr.fit(pred_log.reshape(-1, 1), y_log)
+        return lr.predict(pred_log.reshape(-1, 1))
+    return pred_log
