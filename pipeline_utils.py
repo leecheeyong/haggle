@@ -13,6 +13,12 @@ from sklearn.model_selection import KFold
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import QuantileTransformer, TargetEncoder
 
+try:
+    from xgboost import XGBRegressor
+    HAS_XGBOOST = True
+except Exception:
+    HAS_XGBOOST = False
+
 warnings.filterwarnings("ignore", category=ConvergenceWarning)
 
 HOURS_CAP = 140.7
@@ -92,6 +98,9 @@ def add_domain_features(X):
 
     X["empty_cells"] = X.isna().sum(axis=1)
 
+    # Fix: treat blank pct_code_in_first_commit as 0 for derived features only
+    pct_code_first = X["pct_code_in_first_commit"].fillna(0)
+
     non_merge = (X["num_commits"] - X["num_merge_commits"].fillna(0)).clip(lower=0)
     X["non_merge_commits"] = non_merge
     X["steady_work"] = non_merge * X["median_lines_per_commit"]
@@ -101,13 +110,13 @@ def add_domain_features(X):
     X["idle_days"] = (X["project_span_days"] - X["active_commit_days"]).clip(lower=0)
     X["commits_per_active_day"] = X["num_commits"] / (X["active_commit_days"] + 1)
     X["active_span_ratio"] = X["active_commit_days"] / (X["project_span_days"] + 1)
-    X["real_lines_added"] = X["lines_added_total"] * (1 - X["pct_code_in_first_commit"])
+    X["real_lines_added"] = X["lines_added_total"] * (1 - pct_code_first)
     X["non_spike_lines"] = (X["lines_added_total"] - X["max_lines_in_one_commit"]).clip(
         lower=0
     )
     X["max_commit_share"] = X["max_lines_in_one_commit"] / (X["lines_added_total"] + 1)
     X["meaningful_commits"] = X["num_commits"] * (1 - X["pct_generic_commit_msgs"])
-    X["real_loc"] = X["lines_of_code"] * (1 - X["pct_code_in_first_commit"])
+    X["real_loc"] = X["lines_of_code"] * (1 - pct_code_first)
     X["exec_loc"] = X["lines_of_code"] * (
         1 - X["comment_line_ratio"].fillna(0).clip(0, 1)
     )
@@ -360,4 +369,24 @@ def get_fold_models(seed):
             ),
         ),
     ]
+    if HAS_XGBOOST:
+        models.append(
+            (
+                "XGB",
+                "hgb",
+                XGBRegressor(
+                    n_estimators=300,
+                    learning_rate=0.05,
+                    max_depth=6,
+                    min_child_weight=5,
+                    subsample=0.8,
+                    colsample_bytree=0.7,
+                    reg_lambda=2.0,
+                    tree_method="hist",
+                    enable_categorical=True,
+                    n_jobs=2,
+                    random_state=seed,
+                ),
+            )
+        )
     return models

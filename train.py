@@ -3,7 +3,7 @@ import joblib
 import os
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import KFold
+from sklearn.model_selection import KFold, train_test_split
 from sklearn.ensemble import ExtraTreesRegressor
 from sklearn.metrics import root_mean_squared_log_error, mean_absolute_error
 
@@ -68,46 +68,47 @@ for m_idx, name in enumerate(model_names):
     )
     print(f"10-Fold OOF {name:<16} -> RMSLE: {root_mean_squared_log_error(y, p):.5f}")
 
-# Equal weights (more robust than SLSQP)
+# Equal weights
 weights = np.full(n_models, 1.0 / n_models)
-blended_pred = np.clip(oof_log @ weights, log_y.min(), log_y.max())
-blended_hours = np.expm1(blended_pred).clip(0, HOURS_CAP)
-oof_rmsle = root_mean_squared_log_error(y, blended_hours)
 
 print("\n--- Equal Blend Weights ---")
 for name, w in zip(model_names, weights):
     print(f"  {name:<16}: {w:.4f}")
+
+# Evaluate on full OOF
+blended_pred = np.clip(oof_log @ weights, log_y.min(), log_y.max())
+blended_hours = np.expm1(blended_pred).clip(0, HOURS_CAP)
+oof_rmsle = root_mean_squared_log_error(y, blended_hours)
 print(f"\n10-Fold OOF Blended RMSLE: {oof_rmsle:.5f}")
-print(f"Finished CV in {time.time() - t0:.1f} seconds!")
 
-# Holdout sanity check
-from sklearn.model_selection import train_test_split
+# Random holdout for comparison
+tr_df2, ho_df2, y_tr2, y_ho2 = train_test_split(train_sub, y, test_size=0.2, random_state=SEED)
+log_y_tr2 = np.log1p(y_tr2)
+log_y_ho2 = np.log1p(y_ho2)
 
-holdout_df, val_df, holdout_y, val_y = train_test_split(
-    train_sub, y, test_size=0.2, random_state=SEED
-)
-holdout_log_y = np.log1p(holdout_y)
-pipe_ho = DualViewPipeline(imp_threshold=0.0008)
-Xtr_tree, Xtr_hgb, Xtr_qt = pipe_ho.fit_transform(holdout_df, holdout_log_y, seed=1)
-Xva_tree, Xva_hgb, Xva_qt = pipe_ho.transform(val_df)
+pipe_ho2 = DualViewPipeline(imp_threshold=0.0008)
+Xtr_tree2, Xtr_hgb2, Xtr_qt2 = pipe_ho2.fit_transform(tr_df2, log_y_tr2, seed=1)
+Xho_tree2, Xho_hgb2, Xho_qt2 = pipe_ho2.transform(ho_df2)
 
-fold_preds = np.zeros((len(val_df), n_models))
+fold_preds2 = np.zeros((len(ho_df2), n_models))
 for m_idx, (name, view_type, model) in enumerate(get_fold_models(1)):
     if view_type == "tree":
-        model.fit(Xtr_tree.to_numpy(), holdout_log_y)
-        fold_preds[:, m_idx] = model.predict(Xva_tree.to_numpy())
+        model.fit(Xtr_tree2.to_numpy(), log_y_tr2)
+        fold_preds2[:, m_idx] = model.predict(Xho_tree2.to_numpy())
     elif view_type == "hgb":
-        model.fit(Xtr_hgb, holdout_log_y)
-        fold_preds[:, m_idx] = model.predict(Xva_hgb)
+        model.fit(Xtr_hgb2, log_y_tr2)
+        fold_preds2[:, m_idx] = model.predict(Xho_hgb2)
     else:
-        model.fit(Xtr_qt.to_numpy(), holdout_log_y)
-        fold_preds[:, m_idx] = model.predict(Xva_qt.to_numpy())
+        model.fit(Xtr_qt2.to_numpy(), log_y_tr2)
+        fold_preds2[:, m_idx] = model.predict(Xho_qt2.to_numpy())
 
-holdout_blend = np.clip(fold_preds @ weights, holdout_log_y.min(), holdout_log_y.max())
-holdout_pred = np.expm1(holdout_blend).clip(0, HOURS_CAP)
-holdout_rmsle = root_mean_squared_log_error(val_y, holdout_pred)
-holdout_mae = mean_absolute_error(val_y, holdout_pred)
-print(f"Holdout (random_state=1) RMSLE: {holdout_rmsle:.5f} | MAE: {holdout_mae:.2f}")
+holdout_blend2 = np.clip(fold_preds2 @ weights, log_y_ho2.min(), log_y_ho2.max())
+holdout_hours2 = np.expm1(holdout_blend2).clip(0, HOURS_CAP)
+ho_rmsle2 = root_mean_squared_log_error(y_ho2, holdout_hours2)
+ho_mae2 = mean_absolute_error(y_ho2, holdout_hours2)
+print(f"Random Holdout RMSLE: {ho_rmsle2:.5f} | MAE: {ho_mae2:.2f}")
+
+print(f"Finished CV in {time.time() - t0:.1f} seconds!")
 
 # Bagged retrain on 100% of train.csv
 print("\nRetraining bagged models on 100% of train.csv for saved bundle...")
@@ -117,26 +118,28 @@ Xtr_tree, Xtr_hgb, Xtr_qt = pipe.fit_transform(train_sub, log_y, seed=1)
 BAG_SEEDS = (101, 202, 303, 404, 505)
 ET_SEEDS = (101, 202)
 
-# Custom bag counts to keep bundle < 30 MB
+# Match compare pipeline bagging more closely - stay under 30 MB
 BAG_COUNTS = {
     "ExtraTrees": 1,
     "HistGB_Native": 2,
-    "HistGB_Deep": 1,
+    "HistGB_Deep": 2,
     "KernelRidge": 1,
+    "XGB": 2,
 }
 
 trained = {}
 for m_idx, (name, view_type, _) in enumerate(get_fold_models(SEED)):
     n_bags = BAG_COUNTS.get(name, 1)
-    bag_seeds = BAG_SEEDS[:n_bags]
     if name == "ExtraTrees":
         bag_seeds = ET_SEEDS[:n_bags]
+    else:
+        bag_seeds = BAG_SEEDS[:n_bags]
 
     model_list = []
     if name == "ExtraTrees":
         for s in bag_seeds:
             m = ExtraTreesRegressor(
-                n_estimators=250,
+                n_estimators=160,
                 min_samples_leaf=2,
                 max_features=0.65,
                 n_jobs=2,
@@ -144,21 +147,40 @@ for m_idx, (name, view_type, _) in enumerate(get_fold_models(SEED)):
             )
             m.fit(Xtr_tree.to_numpy(), log_y)
             model_list.append(("tree", m))
-    else:
-        for b_seed in bag_seeds:
-            m = get_fold_models(b_seed)[m_idx][2]
-            if view_type == "tree":
-                m.fit(Xtr_tree.to_numpy(), log_y)
-                model_list.append(("tree", m))
-            elif view_type == "hgb":
-                m.fit(Xtr_hgb, log_y)
-                model_list.append(("hgb", m))
+    elif view_type == "tree":
+        for s in bag_seeds:
+            m = get_fold_models(s)[m_idx][2]
+            m.fit(Xtr_tree.to_numpy(), log_y)
+            model_list.append(("tree", m))
+    elif view_type == "hgb":
+        for s in bag_seeds:
+            if name == "XGB":
+                from xgboost import XGBRegressor
+                m = XGBRegressor(
+                    n_estimators=700,
+                    learning_rate=0.03,
+                    max_depth=6,
+                    min_child_weight=5,
+                    subsample=0.8,
+                    colsample_bytree=0.7,
+                    reg_lambda=2.0,
+                    tree_method="hist",
+                    enable_categorical=True,
+                    n_jobs=2,
+                    random_state=s,
+                )
             else:
-                m.fit(Xtr_qt.to_numpy(), log_y)
-                model_list.append(("qt", m))
+                m = get_fold_models(s)[m_idx][2]
+            m.fit(Xtr_hgb, log_y)
+            model_list.append(("hgb", m))
+    else:
+        for s in bag_seeds:
+            m = get_fold_models(s)[m_idx][2]
+            m.fit(Xtr_qt.to_numpy(), log_y)
+            model_list.append(("qt", m))
 
     trained[name] = model_list
-    print(f"  {name:<16} -> {len(model_list)} bagged models")
+    print(f"  {name:<16} -> {len(model_list)} bagged models (weight={weights[m_idx]:.4f})")
 
 bundle = {
     "trained": trained,
@@ -170,7 +192,7 @@ bundle = {
     "log_y_max": float(log_y.max()),
     "hours_min": float(y.min()),
 }
-joblib.dump(bundle, "model_bundle.joblib", compress=4, protocol=4)
+joblib.dump(bundle, "model_bundle.joblib", compress=3, protocol=4)
 
 size_mb = os.path.getsize("model_bundle.joblib") / 1e6
 print(f"Saved model_bundle.joblib ({size_mb:.1f} MB)")

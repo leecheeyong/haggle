@@ -13,6 +13,13 @@ from sklearn.model_selection import KFold
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import QuantileTransformer, TargetEncoder
 
+try:
+    from xgboost import XGBRegressor
+
+    HAS_XGBOOST = True
+except Exception:
+    HAS_XGBOOST = False
+
 warnings.filterwarnings("ignore", category=ConvergenceWarning)
 
 HOURS_CAP = 140.7
@@ -366,6 +373,26 @@ def get_fold_models(seed):
             ),
         ),
     ]
+    if HAS_XGBOOST:
+        models.append(
+            (
+                "XGB",
+                "hgb",
+                XGBRegressor(
+                    n_estimators=700,
+                    learning_rate=0.03,
+                    max_depth=6,
+                    min_child_weight=5,
+                    subsample=0.8,
+                    colsample_bytree=0.7,
+                    reg_lambda=2.0,
+                    tree_method="hist",
+                    enable_categorical=True,
+                    n_jobs=2,
+                    random_state=seed,
+                ),
+            )
+        )
     return models
 
 
@@ -374,3 +401,5 @@ def learn_blend_weights(oof_log, y_log):
     n_models = oof_log.shape[1]
     w = np.full(n_models, 1.0 / n_models)
     return w, rmsle_log(oof_log @ w, y_log)
+
+

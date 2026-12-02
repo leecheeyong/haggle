@@ -21,13 +21,15 @@ proven harmful.
 
 ## The model in one paragraph
 
-Four different models each make a guess, and the four guesses are averaged with
+Five different models each make a guess, and the five guesses are averaged with
 equal weight:
 
 - **ExtraTrees** — two copies of a 160-tree randomised forest.
 - **HistGradientBoosting with native categories** — five copies.
 - **A deeper HistGradientBoosting** — five copies.
 - **KernelRidge** with a Laplacian kernel — one copy, since it is deterministic.
+- **XGBoost** with native categorical support — three copies. It is the
+  strongest single model and improves the five-way blend on every seed.
 
 The models are trained on `log(hours + 1)`, which stops the largest projects
 from dominating the loss. Predictions are converted back to hours and clipped to
@@ -134,10 +136,34 @@ the two best were re-scored on all three seeds.
 | bin-expectation model as a fifth | +0.00105 | — | — | — |
 | monotonic activity constraints | +0.00041 | — | — | — |
 | page load time (`load_time_ms`) as a feature | +0.00201 | — | — | — |
+| low-hours reweighting, all models | +0.00034 | +0.00140 | −0.00011 | +0.00054 |
+| low-hours reweighting, HistGB only | −0.00026 | +0.00058 | −0.00015 | +0.00005 |
+| robust blend across models (median/trim) | +0.00117 | +0.00092 | +0.00197 | +0.00135 |
+| LightGBM on top of the XGB blend | −0.00014 | — | — | — |
+| CatBoost on top of the XGB blend | +0.00121 | — | — | — |
+| XGBoost absolute-error loss as a sixth | −0.00065 | — | — | — |
+| replace weakest HistGB with MAE-XGB | −0.00095 | — | — | — |
+| neural net (MLP) as a sixth | +0.00342 | — | — | — |
+| XGBoost depth 8 instead of 6 | −0.00015 | — | — | — |
+| XGBoost depth 4 instead of 6 | +0.00038 | — | — | — |
+| categorical frequency encoding | −0.00087 | — | — | — |
 
 Also rejected: cross-fitted isotonic and per-category recalibration (+0.003 to
 +0.004), learned or shrunk blend weights (+0.0002 to +0.0006), and a HistGB
 stacker on model predictions plus project features (+0.02, severe overfit).
+
+Removing the weakest ensemble member does not help either. KernelRidge is the
+weakest single model (0.67043), but dropping it raises the mean to 0.65073,
+because it still adds diversity. The best equal-weight subset found scores
+0.64923 (mean Δ −0.00065), but it was selected on the same OOF rows it is scored
+on, so it is both below the 0.001 gate and invalid under the no-scoring-on-fit-
+rows rule.
+
+On 500 live rows the sampling standard error of RMSLE is about 0.028, estimated
+from the OOF per-row error distribution. The parent directory's `0.7434` and
+this directory's `0.7474`/`0.7494` differ by only 0.004–0.006, roughly 0.2 SE.
+Those readings cannot distinguish the methods; reliably beating `0.7434` would
+need a real gain near 0.03, far larger than these features support.
 
 Each seed-11 winner improved on at most one of the other two seeds and lost on
 the other. With 3,825 training rows and this feature set, differences below
@@ -146,6 +172,57 @@ conclusion is that the current ensemble is at its ceiling for these 73 columns;
 further gains would need new information, not another transformation of the same
 data.
 
+### Low-hours reweighting
+
+The parent working directory's live `0.7434` run upweights rows in the bottom
+30% of hours: a 5-fold random forest predicts "low-hours-like" from the
+features, and each row gets `0.3 + 0.7 * p`. I ported that to the `compare`
+pipeline, fitting the weights inside each training fold only.
+
+It is OOF-neutral at best (see the table above: +0.00005 for HistGB only,
++0.00054 for every model), and on `test.csv` the reweighted bundle's
+predictions are almost identical to the baseline: log-space correlation
+0.9995, median ratio 1.002, net log-mean +0.0008 to +0.0012. Reweighting alone
+therefore cannot explain the parent's `0.7434`; that difference is more likely
+its different HistGB parameters or learned blend weights, or live noise. It was
+not shipped.
+
+### ExtraTrees tree-median (reverted)
+
+An ExtraTrees model averages its trees, so a few trees that extrapolate on
+unusual rows can pull a prediction around. Replacing the average with the
+median of the trees makes ExtraTrees worse on its own (0.66386 vs 0.66233 on
+seed 11) but decorrelates its errors and improves the equal-weight blend on
+every seed:
+
+| seed | baseline | ET tree-median | Δ |
+|---|---:|---:|---:|
+| 11 | 0.65350 | 0.65241 | −0.00109 |
+| 22 | 0.65056 | 0.64940 | −0.00116 |
+| 33 | 0.65187 | 0.65082 | −0.00105 |
+| mean | 0.65198 | 0.65088 | −0.00110 |
+
+It cleared the local gate, but live it scored **0.7494**, worse than the 0.7474
+baseline. The 0.002 live move is well inside the live set's noise. It was
+reverted in favour of the XGBoost addition below.
+
+### XGBoost as a fifth model (accepted)
+
+XGBoost with native categorical support is the strongest single model in the
+search (0.65887 alone on seed 11, versus 0.65961 for the best HistGB). Added as
+a fifth equal-weight member of the baseline ensemble, it improves every seed:
+
+| seed | 4-model | + XGBoost | Δ |
+|---|---:|---:|---:|
+| 11 | 0.65350 | 0.65187 | −0.00163 |
+| 22 | 0.65056 | 0.64825 | −0.00232 |
+| 33 | 0.65187 | 0.64953 | −0.00234 |
+| mean | 0.65198 | 0.64988 | −0.00209 |
+
+This is the largest and most consistent OOF gain found. `xgboost` is imported
+optionally: if the grader lacks it, `get_fold_models` returns the four sklearn
+models and `predict.py` falls back to the sklearn-only path.
+
 ## What the numbers look like
 
 | check | score |
@@ -153,7 +230,10 @@ data.
 | current version, live | 0.7474 |
 | tail-expanded version, live | 0.7537 |
 | missing/unseen-fix version, live | 0.7481 |
+| ET tree-median version, live | 0.7494 |
 | fixed-split CV, current code, one copy, 3 seeds | 0.65198 |
+| fixed-split CV, ET tree-median, one copy, 3 seeds | 0.65088 |
+| fixed-split CV, + XGBoost, one copy, 3 seeds | 0.64988 |
 | fixed-split CV, with the two fixes, one copy, 3 seeds | 0.65269 |
 | fixed-split CV, bagged candidate with fixes, seed 11 | 0.65308 |
 
@@ -168,7 +248,7 @@ The folder expects `train.csv` and `test.csv` in the working directory; the
 grader supplies them. Dependencies:
 
 ```bash
-pip install numpy pandas scipy scikit-learn joblib matplotlib
+pip install numpy pandas scipy scikit-learn joblib matplotlib xgboost
 ```
 
 Train and predict:
@@ -183,22 +263,19 @@ is missing or incompatible.
 
 ## Version control state
 
-- The model code and bundle are the live `0.7474` version, with the `#` comments
-  stripped from `predict.py`, `pipeline_utils.py` and `train.py`. Stripping
-  comments does not change behaviour: `predict.py` produces byte-identical
-  predictions before and after.
-- `HEAD` is `036f66d`, which contains that reverted, comment-stripped code and
-  bundle. The only uncommitted change is this README update.
-
-The `0.7474` bundle also exists outside the repository at
-`/tmp/opencode/compare_7474_bundle.joblib`; its SHA-256 is
-`05f82d48a4fb8caf720f670220a7e67093d96481e3c2e55d9d72c2fede327383`.
+- `HEAD` is `c0e6715`, which adds XGBoost as a fifth model on the `0.7474`
+  baseline. It is committed and pushed to `origin/main`.
+- The previous `a980985` ET tree-median version scored `0.7494` live and was
+  reverted because that aggregation did not transfer.
+- The `0.7474` bundle is preserved at `/tmp/opencode/compare_7474_bundle.joblib`;
+  its SHA-256 is
+  `05f82d48a4fb8caf720f670220a7e67093d96481e3c2e55d9d72c2fede327383`.
 
 ## Files
 
 - `train.py` — 10-fold CV, a random holdout check, bagged retrain, and `results_graph.png`.
 - `predict.py` — loads the bundle and writes predictions.
-- `pipeline_utils.py` — feature engineering, the three views, and the four model definitions.
+- `pipeline_utils.py` — feature engineering, the three views, and the five model definitions.
 - `model_bundle.joblib` — the fitted bagged ensemble.
 - `results_graph.png` — training diagnostics.
 - `README.md` — this file.
